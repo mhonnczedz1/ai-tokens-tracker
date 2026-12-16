@@ -1,0 +1,49 @@
+# Work type rules, one per [[types]] entry. A turn (a human prompt up to the next one) gets the type of the
+# first rule that matches, else "other". Edit freely: a changed file reclassifies old turns on the next
+# run. A user file (env TRACKER_WORK_TYPES, default ~/.claude/tracker/work_types.toml) replaces this list.
+#
+# A rule matches when every condition it lists is met. A name can repeat: either rule then assigns it.
+#   tools       the turn called one of these tools (globs, for example "mcp__*")
+#   only_tools  the turn called tools and every call was one of these
+#   paths       the turn edited a file (Edit, Write, NotebookEdit) whose path matches a glob
+#   skills      the turn used a skill whose name matches a glob
+#   bash        a Bash call whose first word matches a glob
+# Globs are case-insensitive and "*" also matches "/". A glob without "/" matches only the file name or tool name
+# (so "test_*" matches "test_a.py" but not "latest_x.py"); a glob with "/" matches the whole path.
+
+[[types]]
+name = "plan writing"
+paths = ["*plan*.md", "*spec*.md"]
+
+[[types]]
+name = "plan writing"
+skills = ["*plan*"]
+
+[[types]]
+name = "test writing"
+paths = ["*/tests/*", "*/test/*", "test_*", "*_test.*", "*.test.*", "*.spec.*"]
+
+[[types]]
+name = "code writing"
+paths = ["*.py", "*.js", "*.jsx", "*.ts", "*.tsx", "*.go", "*.rs", "*.java", "*.c", "*.h", "*.cpp", "*.swift", "*.rb", "*.sh", "*.sql", "*.css", "*.html"]
+
+[[types]]
+name = "docs"
+paths = ["*.md"]
+
+[[types]]
+name = "review"
+skills = ["*review*"]
+
+[[types]]
+name = "MCP calls"
+tools = ["mcp__*"]
+
+[[types]]
+name = "research"
+only_tools = ["Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "ToolSearch"]
+
+# After research, so Bash plus reading and searching lands here.
+[[types]]
+name = "shell and ops"
+tools = ["Bash"]

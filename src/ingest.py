@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 SCHEMA = Path(__file__).with_name("schema.sql")
+MIGRATIONS = {1: Path(__file__).with_name("schema_v2.sql")}  # additive scripts only: never drop data
 KNOWN = {"assistant", "user", "attachment", "system"}
 # Metadata line types we know and deliberately ignore; anything else is counted as skipped.
 IGNORED = {"last-prompt", "mode", "permission-mode", "queue-operation", "file-history-snapshot",
@@ -27,8 +28,15 @@ def connect(db):
     conn = sqlite3.connect(db, timeout=5)
     conn.execute("PRAGMA busy_timeout=5000")
     conn.execute("PRAGMA journal_mode=WAL")
-    if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
-        conn.executescript(SCHEMA.read_text())
+    v = conn.execute("PRAGMA user_version").fetchone()[0]
+    if v < 2:  # one transaction per upgrade; scripts are idempotent, so a process that waited on the lock redoes nothing
+        script = (SCHEMA.read_text() if v == 0 else "") + MIGRATIONS[1].read_text()
+        try:
+            conn.executescript("BEGIN IMMEDIATE;\n" + script + "\nCOMMIT;")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
     return conn
 
 

@@ -103,11 +103,13 @@ sql = """{filter} SELECT mcp_server AS server, mcp_tool AS tool, COUNT(*) AS cal
 [[dashboards]]
 name = "Skills"
 
+# Slash commands count only when the session's skill listing names them (built-ins such as /clear never do).
+# A session with no skill listing therefore hides its slash commands here; the raw rows stay in skill_uses.
 [[dashboards.panels]]
 title = "Skill uses"
 kind = "table"
 sql = """{filter} SELECT skill, SUM(via = 'tool') AS via_tool, SUM(via = 'slash') AS via_slash
-  FROM skill_uses JOIN f USING (session_id) GROUP BY skill ORDER BY COUNT(*) DESC"""
+  FROM skill_uses_shown JOIN f USING (session_id) GROUP BY skill ORDER BY COUNT(*) DESC"""
 
 [[dashboards]]
 name = "Subagents"
@@ -122,3 +124,65 @@ sql = """{filter}, a AS (SELECT agent_id, COALESCE(agent_type, '?') AS agent_typ
   SELECT agent_type AS type, COUNT(*) AS runs, SUM(COALESCE(i, 0)) AS input, SUM(COALESCE(o, 0)) AS output,
   SUM(COALESCE(cr, 0)) AS cache_read, SUM(COALESCE(cw, 0)) AS cache_write
   FROM a LEFT JOIN tk USING (agent_id) GROUP BY agent_type ORDER BY COUNT(*) DESC"""
+
+[[dashboards]]
+name = "Setups"
+
+# A setup is the set of skills, MCP servers, instruction files, model, effort, and version a session started with.
+# Medians are over the sessions of that setup. Input includes cache reads and writes. Raw numbers only: no ranking, no comparison.
+[[dashboards.panels]]
+title = "Medians per setup"
+kind = "table"
+sql = """{sessions} SELECT project, ss.setup_id AS setup, ss.model, ss.effort, ss.n_skills AS skills,
+  ss.n_mcp AS mcp_servers, ss.n_instructions AS instruction_files, COUNT(*) AS sessions, SUM(prompts) AS prompts,
+  ROUND(median((i + cr + cw) * 1.0 / prompts)) AS median_input_incl_cache_per_prompt,
+  ROUND(median(o * 1.0 / prompts)) AS median_output_per_prompt,
+  ROUND(median(active_s / prompts)) AS median_active_per_prompt_s,
+  datetime(MIN(started_at), 'unixepoch', 'localtime') AS first_used_local
+  FROM s JOIN session_setup ss USING (session_id)
+  WHERE prompts > 0 AND (:model IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.session_id AND m.model = :model))
+  GROUP BY project, ss.setup_id ORDER BY project, MIN(started_at)"""
+
+[[dashboards.panels]]
+title = "Setup changes (latest 200)"
+kind = "table"
+sql = """{filter} SELECT c.project, datetime(c.started_at, 'unixepoch', 'localtime') AS started_local,
+  substr(c.session_id, 1, 8) AS session, c.prev_setup, c.setup_id AS setup, c.added, c.removed, c.also_changed
+  FROM setup_changes c JOIN f ON f.session_id = c.session_id
+  WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = c.session_id AND m.model = :model))
+  ORDER BY c.started_at DESC LIMIT 200"""
+
+[[dashboards]]
+name = "Work types"
+
+# Turns are classified by work_types.toml. Agent time counts gaps inside a turn (up to the idle cutoff);
+# tokens are the turn's own responses, subagents included. The row "(outside turns)" holds responses before a
+# session's first human prompt and sessions with no human prompt, so every column adds up to Overview.
+[[dashboards.panels]]
+title = "Time and tokens per work type"
+kind = "table"
+sql = """{filter}, fm AS (SELECT session_id FROM f WHERE (:model IS NULL OR EXISTS
+    (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model))),
+  g AS (SELECT session_id, kind, ts - LAG(ts) OVER w AS gap, MAX(CASE WHEN kind = 'prompt' THEN ts END) OVER w AS turn_start
+    FROM activity WHERE session_id IN (SELECT session_id FROM fm)
+    WINDOW w AS (PARTITION BY session_id ORDER BY ts, rowid ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)),
+  tt AS (SELECT session_id, turn_start, SUM(CASE WHEN gap <= :idle AND kind != 'prompt' THEN gap ELSE 0 END) AS agent_s
+    FROM g WHERE turn_start IS NOT NULL GROUP BY session_id, turn_start),
+  tk AS (SELECT session_id, (SELECT MAX(w.turn_start) FROM turn_work w WHERE w.session_id = m.session_id AND w.turn_start <= m.ts) AS turn_start,
+    SUM(input_tokens) AS i, SUM(output_tokens) AS o, SUM(cache_read_tokens) AS cr, SUM(cache_write_tokens) AS cw
+    FROM messages m WHERE session_id IN (SELECT session_id FROM fm) GROUP BY session_id, turn_start)
+  SELECT * FROM (
+    SELECT w.work_type, COUNT(*) AS turns, COALESCE(SUM(tt.agent_s), 0) AS agent_s, COALESCE(SUM(tk.i), 0) AS input,
+    COALESCE(SUM(tk.o), 0) AS output, COALESCE(SUM(tk.cr), 0) AS cache_read, COALESCE(SUM(tk.cw), 0) AS cache_write
+    FROM turn_work w JOIN fm USING (session_id)
+    LEFT JOIN tt ON tt.session_id = w.session_id AND tt.turn_start = w.turn_start
+    LEFT JOIN tk ON tk.session_id = w.session_id AND tk.turn_start = w.turn_start
+    GROUP BY w.work_type
+    UNION ALL
+    SELECT '(outside turns)', 0, 0,
+      (SELECT COALESCE(SUM(input_tokens), 0) FROM messages WHERE session_id IN (SELECT session_id FROM fm)) - COALESCE(SUM(tk.i), 0),
+      (SELECT COALESCE(SUM(output_tokens), 0) FROM messages WHERE session_id IN (SELECT session_id FROM fm)) - COALESCE(SUM(tk.o), 0),
+      (SELECT COALESCE(SUM(cache_read_tokens), 0) FROM messages WHERE session_id IN (SELECT session_id FROM fm)) - COALESCE(SUM(tk.cr), 0),
+      (SELECT COALESCE(SUM(cache_write_tokens), 0) FROM messages WHERE session_id IN (SELECT session_id FROM fm)) - COALESCE(SUM(tk.cw), 0)
+    FROM tk WHERE turn_start IS NOT NULL)
+  ORDER BY work_type = '(outside turns)', turns DESC"""

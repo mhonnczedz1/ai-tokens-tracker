@@ -19,7 +19,7 @@ t AS (SELECT session_id,
 tok AS (SELECT session_id, SUM(input_tokens) i, SUM(output_tokens) o, SUM(cache_read_tokens) cr,
   SUM(cache_write_tokens) cw FROM messages GROUP BY session_id),
 tc AS (SELECT session_id, COUNT(*) n, SUM(kind = 'mcp') mcp FROM tool_calls GROUP BY session_id),
-su AS (SELECT session_id, COUNT(*) n FROM skill_uses GROUP BY session_id),
+su AS (SELECT session_id, COUNT(*) n FROM skill_uses_shown GROUP BY session_id),
 s AS (SELECT f.session_id, f.project, f.started_at, f.n_prompts AS prompts,
   COALESCE(wall_s, 0) AS wall_s, COALESCE(active_s, 0) AS active_s, COALESCE(agent_s, 0) AS agent_s,
   COALESCE(i, 0) AS i, COALESCE(o, 0) AS o, COALESCE(cr, 0) AS cr, COALESCE(cw, 0) AS cw,
@@ -51,7 +51,7 @@ SECTIONS = [
      FILTER + """ SELECT mcp_server, mcp_tool, COUNT(*), SUM(COALESCE(is_error, 0)) FROM tool_calls
      JOIN f USING (session_id) WHERE kind = 'mcp' GROUP BY mcp_server, mcp_tool ORDER BY COUNT(*) DESC"""),
     ("Skills", ["skill", "via tool", "via slash"],
-     FILTER + """ SELECT skill, SUM(via = 'tool'), SUM(via = 'slash') FROM skill_uses JOIN f USING (session_id)
+     FILTER + """ SELECT skill, SUM(via = 'tool'), SUM(via = 'slash') FROM skill_uses_shown JOIN f USING (session_id)
      GROUP BY skill ORDER BY COUNT(*) DESC"""),
     ("Subagents", ["type", "runs"] + TOK,
      FILTER + """, a AS (SELECT agent_id, COALESCE(agent_type, '?') AS agent_type FROM agents WHERE session_id IN (SELECT session_id FROM f)),
@@ -60,6 +60,24 @@ SECTIONS = [
      SELECT agent_type, COUNT(*), SUM(COALESCE(i, 0)), SUM(COALESCE(o, 0)), SUM(COALESCE(cr, 0)), SUM(COALESCE(cw, 0))
      FROM a LEFT JOIN tk USING (agent_id) GROUP BY agent_type ORDER BY COUNT(*) DESC"""),
 ]
+
+
+class Median:
+    """SQL aggregate median(x): NULLs are ignored; an even count averages the two middle values."""
+    def __init__(self):
+        self.v = []
+
+    def step(self, x):
+        if x is not None:
+            self.v.append(x)
+
+    def finalize(self):
+        v = sorted(self.v)
+        return (v[(len(v) - 1) // 2] + v[len(v) // 2]) / 2 if v else None
+
+
+def add_functions(conn):
+    conn.create_aggregate("median", 1, Median)
 
 
 def params(since="all", project=None, idle=300):

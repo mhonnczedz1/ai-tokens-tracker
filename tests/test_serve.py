@@ -69,7 +69,7 @@ try:
 
     _, cfg = req("GET", "/api/dashboards")
     names = [d["name"] for d in cfg["dashboards"]]
-    check("shipped dashboards listed", names == ["Overview", "Projects", "Sessions", "Models", "Tools and MCP", "Skills", "Subagents"], names)
+    check("shipped dashboards listed", names == ["Overview", "Projects", "Sessions", "Models", "Tools and MCP", "Skills", "Subagents", "Setups", "Work types"], names)
     check("project variable has a short label", {"value": "/work/demo", "label": "demo"} in cfg["vars"]["project"]["options"])
     check("Overview uses project, since, idle, model", set(cfg["dashboards"][0]["vars"]) == {"project", "model", "since", "idle"})
 
@@ -123,7 +123,7 @@ try:
     code, r = req("GET", "/api/panel?" + urlencode({"d": "Overview", "p": "Totals", "since": "9" * 30}))
     check("huge variable value gives JSON, not a crash", code in (200, 400) and isinstance(r, dict), (code, r))
     check("database unchanged after rejected statements", chk.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == n_messages
-          and chk.execute("PRAGMA user_version").fetchone()[0] == 1 and chk.execute("SELECT COUNT(*) FROM files WHERE path='x'").fetchone()[0] == 0)
+          and chk.execute("PRAGMA user_version").fetchone()[0] == 2 and chk.execute("SELECT COUNT(*) FROM files WHERE path='x'").fetchone()[0] == 0)
     code, r = sql("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 6000) SELECT i FROM n")
     check("rows capped at 5,000", len(r["rows"]) == 5000 and r["truncated"] is True, len(r["rows"]))
 
@@ -145,7 +145,7 @@ try:
     _, cfg3 = req("GET", "/api/dashboards")
     ov = next(d for d in cfg3["dashboards"] if d["name"] == "Overview")
     check("user dashboards replace by name and add new ones", [p["title"] for p in ov["panels"]] == ["Mine"]
-          and "Extra" in [d["name"] for d in cfg3["dashboards"]] and len(cfg3["dashboards"]) == 8)
+          and "Extra" in [d["name"] for d in cfg3["dashboards"]] and len(cfg3["dashboards"]) == 10)
     with open(os.environ["TRACKER_DASHBOARDS"], "w") as f:
         f.write('[vars.v1]\nlabel = "x"\n[[dashboards]]\nname = "NoSql"\n[[dashboards.panels]]\ntitle = "a"\n'
                 '[[dashboards]]\nname = "NoPanels"\n[[dashboards]]\nname = "BadKind"\n[[dashboards.panels]]\ntitle = "b"\nsql = "SELECT 1"\nkind = "pie"\n'
@@ -158,7 +158,7 @@ try:
     with open(os.environ["TRACKER_DASHBOARDS"], "w") as f:
         f.write("this is = [not toml")
     code, cfg5 = req("GET", "/api/dashboards")
-    check("unparsable user file is reported, shipped kept", code == 200 and len(cfg5["errors"]) == 1 and len(cfg5["dashboards"]) == 7, cfg5["errors"])
+    check("unparsable user file is reported, shipped kept", code == 200 and len(cfg5["errors"]) == 1 and len(cfg5["dashboards"]) == 9, cfg5["errors"])
     os.remove(os.environ["TRACKER_DASHBOARDS"])
     srv.shutdown()
     hold = socket.socket()

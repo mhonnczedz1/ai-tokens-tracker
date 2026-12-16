@@ -12,9 +12,12 @@ tracker report                       # import new lines, then print tables
 tracker report --since 7d --project myapp --idle 600
 tracker serve                        # import, then open the dashboard at 127.0.0.1:8799 (--port, --no-open)
 tracker import --full                # re-read every surviving transcript from the start
+tracker classify                     # re-run work type classification on every turn (import already does new or changed ones)
 ```
 
 Your own dashboards go in `~/.claude/tracker/dashboards.toml` (env `TRACKER_DASHBOARDS`); a dashboard with the same name as a shipped one replaces it. Format: see the comments in `src/dashboards.toml`.
+
+Work types (plan writing, test writing, ...) come from rules in `src/work_types.toml`: first matching rule wins, else `other`. Your own list in `~/.claude/tracker/work_types.toml` (env `TRACKER_WORK_TYPES`) replaces it; a changed file reclassifies old turns on the next run. Each session also gets a setup snapshot (skills, MCP servers, instruction files, model, effort, version) shown on the Setups dashboard with raw medians only (input per prompt includes cache reads and writes). The Skills panel counts a slash command only if the session's skill listing names it, so built-ins like `/clear` are not skills; a session with no skill listing hides its slash commands there (the raw rows stay in the database). Work type globs without a `/` match only the file name.
 
 Every command imports new transcript lines first, so there is no daemon and no hook. The database is `~/.claude/tracker/tracker.db` (override with `TRACKER_DB`); transcripts are read from `~/.claude/projects` (override with `TRACKER_SOURCE`). The tracker only reads `~/.claude`.
 
@@ -23,6 +26,7 @@ Every command imports new transcript lines first, so there is no daemon and no h
 - Per response: model, token counts (input, output, cache read, cache write), timestamps, working directory, git branch, version.
 - Per tool call: tool name, MCP server and tool, skill name, subagent type, file path for Read, Edit, Write, NotebookEdit, and the first word of Bash commands (for example `git`).
 - Setup facts: skill names, tool names, and for CLAUDE.md files the path, a content hash, and the length.
+- Derived and re-derivable from the rows above (safe to delete, rebuilt on the next run): `session_setup` (one setup snapshot per session) and `turn_work` (one work type per turn).
 - Never stored: prompt text, model replies, tool output, full Bash commands, file contents.
 
 ## Retention
@@ -37,6 +41,7 @@ Known limit: a transcript rewritten to the same size or larger is treated as gro
 python3 -I tracker/tests/test_ingest.py
 python3 -I tracker/tests/test_report.py
 python3 -I tracker/tests/test_serve.py
+python3 -I tracker/tests/test_classify.py
 python3 -I tracker/tests/sanity_dashboard.py   # manual: dashboard Overview totals vs report totals on real transcripts
 python3 -I tracker/tests/sanity_real.py   # manual: imports your real transcripts into a temp DB, prints totals only
 ```

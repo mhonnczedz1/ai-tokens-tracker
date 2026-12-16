@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local usage tracker for Claude Code transcripts. Commands: import, report, serve."""
+"""Local usage tracker for Claude Code transcripts. Commands: import, report, serve, classify."""
 import sys
 
 
@@ -14,8 +14,10 @@ import argparse
 import os
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import classify
 import ingest
 import queries
+import setup
 
 DURATION = {"active", "agent"}
 
@@ -49,6 +51,7 @@ def main(argv=None):
     r.add_argument("--since", default="all", choices=["7d", "30d", "all"])
     r.add_argument("--project", help="project path or its last component")
     r.add_argument("--idle", type=int, default=300, help="idle cutoff in seconds for active time")
+    sub.add_parser("classify", help="reclassify every turn into a work type from work_types.toml")
     v = sub.add_parser("serve", help="open the local dashboard (runs an import first)")
     v.add_argument("--port", type=int, default=8799)
     v.add_argument("--no-open", action="store_true", help="do not open a browser")
@@ -56,11 +59,21 @@ def main(argv=None):
     db, source = paths()
     conn = ingest.connect(db)
     counts = ingest.run(conn, source, full=getattr(a, "full", False))
+    types = counts.pop("skipped_types")
+    summary = ", ".join("%s %d" % (k.replace("_", " "), v) for k, v in counts.items())
+    try:
+        setup.derive(conn, setup.stale(conn))
+        rules = classify.load_rules()
+        done = classify.classify(conn, rules, None if a.cmd == "classify" else classify.stale_sessions(conn, classify.rules_hash(rules)))
+    except classify.RulesError as e:
+        print(summary)
+        sys.exit("work types: %s\nthe import was saved; fix the rules file and run any command to classify" % e)
     if a.cmd == "import":
-        types = counts.pop("skipped_types")
-        print(", ".join("%s %d" % (k.replace("_", " "), v) for k, v in counts.items()))
+        print(summary)
         if types:
             print("skipped by type: " + ", ".join("%s %d" % t for t in types.most_common()))
+    elif a.cmd == "classify":
+        print("classified %d turns" % done)
     elif a.cmd == "serve":
         conn.close()
         import serve

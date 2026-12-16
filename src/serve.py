@@ -27,6 +27,7 @@ def query(db, sql, params=None):
     try:
         conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 10_000_000)  # blobs and strings cannot balloon
         conn.execute("PRAGMA query_only=ON")
+        queries.add_functions(conn)
         conn.set_authorizer(lambda action, *a: sqlite3.SQLITE_OK if action in ALLOWED else sqlite3.SQLITE_DENY)
         deadline = time.time() + TIMEOUT_S
         conn.set_progress_handler(lambda: time.time() > deadline, 100000)
