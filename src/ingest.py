@@ -25,9 +25,16 @@ TABLES = ("messages", "tool_calls", "skill_uses", "activity", "context_items")
 
 def connect(db):
     os.makedirs(os.path.dirname(os.path.abspath(db)), exist_ok=True)
-    conn = sqlite3.connect(db, timeout=5)
-    conn.execute("PRAGMA busy_timeout=5000")
-    conn.execute("PRAGMA journal_mode=WAL")
+    conn = sqlite3.connect(db, timeout=30)
+    conn.execute("PRAGMA busy_timeout=30000")
+    for attempt in range(60):  # switching to WAL can fail with "locked" even with a busy handler, so retry
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            break
+        except sqlite3.OperationalError:
+            if attempt == 59:
+                raise
+            time.sleep(0.25)
     v = conn.execute("PRAGMA user_version").fetchone()[0]
     if v < 2:  # one transaction per upgrade; scripts are idempotent, so a process that waited on the lock redoes nothing
         script = (SCHEMA.read_text() if v == 0 else "") + MIGRATIONS[1].read_text()

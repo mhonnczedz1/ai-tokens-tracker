@@ -220,21 +220,25 @@ try:
           c.execute("PRAGMA user_version").fetchone()[0] == 2 and c.execute("SELECT COUNT(*) FROM setup_changes").fetchone()[0] == 0)
     c.close()
     for label, make in (("fresh", lambda p: None), ("version 1", lambda p: v1_db(p).close())):
-        path = os.path.join(tmp, label.replace(" ", "") + "-race.db")
-        make(path)
-        results, gate = [], threading.Barrier(4)
-        def go():
-            try:
-                gate.wait()
-                cc = ingest.connect(path)
-                results.append(cc.execute("PRAGMA user_version").fetchone()[0])
-                cc.close()
-            except Exception as e:
-                results.append(repr(e))
-        ts = [threading.Thread(target=go) for _ in range(4)]
-        [t.start() for t in ts]
-        [t.join() for t in ts]
-        check("4 threads connecting at once to a %s database all succeed" % label, results == [2, 2, 2, 2], results)
+        for rnd in range(8):  # one round can pass by luck, so repeat with 8 starters each
+            path = os.path.join(tmp, "%s-race%d.db" % (label.replace(" ", ""), rnd))
+            make(path)
+            results, gate = [], threading.Barrier(8)
+            def go():
+                try:
+                    gate.wait()
+                    cc = ingest.connect(path)
+                    results.append((cc.execute("PRAGMA user_version").fetchone()[0],
+                                    cc.execute("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('session_setup', 'turn_work', 'messages')").fetchone()[0]))
+                    cc.close()
+                except Exception as e:
+                    results.append(repr(e))
+            ts = [threading.Thread(target=go) for _ in range(8)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+            if results != [(2, 3)] * 8:
+                break
+        check("8 threads connecting at once to a %s database all succeed, 8 rounds" % label, results == [(2, 3)] * 8 and rnd == 7, results)
 finally:
     shutil.rmtree(tmp)
 fixtures.finish()

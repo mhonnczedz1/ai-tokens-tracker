@@ -99,13 +99,20 @@ def expand(sql):
     return sql.replace("{filter}", queries.FILTER).replace("{sessions}", queries.SESSIONS)
 
 
+def one_value(name, val):
+    """since is 'all' or whole days (a trailing 'd' is dropped); idle is whole seconds; other variables: digits are ints."""
+    if name == "since":
+        val = val[:-1] if val.endswith("d") else val
+    if name in ("since", "idle"):
+        if not (re.fullmatch(r"[0-9]{1,9}", val) or (name == "since" and val == "all")):
+            raise ValueError('%s must be %s, got "%s"' % (name, 'a whole number of days such as 7 (or "all")' if name == "since"
+                                                          else "a whole number of seconds such as 300", val[:40]))
+    return None if val == "all" else int(val) if re.fullmatch(r"[0-9]{1,18}", val) else val
+
+
 def bind(cfg, given):
-    """Named parameters for every variable: given value or default; 'all' is NULL, digits are ints."""
-    out = {}
-    for name, v in cfg["vars"].items():
-        val = str(given.get(name, [v.get("default", "all")])[0])
-        out[name] = None if val == "all" else int(val) if val.isdigit() else val
-    return out
+    """Named parameters for every variable: given value or default. Raises ValueError for a malformed since or idle."""
+    return {name: one_value(name, str(given.get(name, [v.get("default", "all")])[0])) for name, v in cfg["vars"].items()}
 
 
 def panel_vars(cfg, d):
@@ -138,9 +145,20 @@ def describe(db, cfg):
         for d in cfg["dashboards"]]}
 
 
+def find_panel(cfg, dname, title):
+    """The (dashboard, panel) pair, or ValueError naming what is unknown and what exists."""
+    d = next((d for d in cfg["dashboards"] if d["name"] == dname), None)
+    if d is None:
+        raise ValueError('unknown dashboard "%s"; known: %s' % (dname, ", ".join(x["name"] for x in cfg["dashboards"])))
+    p = next((p for p in d["panels"] if p["title"] == title), None)
+    if p is None:
+        raise ValueError('unknown panel "%s" in dashboard "%s"; known: %s' % (title, dname, ", ".join(x["title"] for x in d["panels"])))
+    return d, p
+
+
 def run_panel(db, cfg, qs):
-    d = next(d for d in cfg["dashboards"] if d["name"] == qs["d"][0])
-    p = next(p for p in d["panels"] if p["title"] == qs["p"][0])
+    """qs maps 'd' (dashboard), 'p' (panel title), and variable names to one-item lists (parse_qs shape)."""
+    d, p = find_panel(cfg, qs["d"][0], qs["p"][0])
     res = query(db, expand(p["sql"]), bind(cfg, qs))
     if "project" in res["columns"]:
         i = res["columns"].index("project")
@@ -148,6 +166,11 @@ def run_panel(db, cfg, qs):
         for r in res["rows"]:
             r[i] = names.get(r[i], r[i])
     return dict(res, kind=p.get("kind", "table"))
+
+
+def run_sql(db, cfg, sql, given):
+    """Free SQL with {filter}/{sessions} placeholders and every variable bound (given maps name to a one-item list)."""
+    return query(db, expand(sql), bind(cfg, given))
 
 
 class Handler(BaseHTTPRequestHandler):

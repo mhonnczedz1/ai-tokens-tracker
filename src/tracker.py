@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local usage tracker for Claude Code transcripts. Commands: import, report, serve, classify."""
+"""Local usage tracker for Claude Code transcripts. Commands: import, report, serve, query, schema, classify."""
 import sys
 
 
@@ -12,6 +12,8 @@ check_python()
 
 import argparse
 import os
+import sqlite3
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import classify
@@ -42,6 +44,54 @@ def table(title, heads, rows):
     return "\n".join(["", title, fmt(heads)] + [fmt(r) for r in cells])
 
 
+def query_command(a, db, source):
+    """JSON only on stdout, whatever happens. Argument mistakes fail before any import or database access."""
+    import cli_query
+    import serve
+    args = dict(sql=a.sql, panel=a.panel, var=a.var, list_panels=a.list)
+    try:
+        cfg = serve.load_config()
+        cli_query.prepare(cfg, **args)
+    except ValueError as e:
+        cli_query.emit({"error": str(e)})
+        return 1
+    if a.list:
+        return cli_query.main(db, cfg, **args)
+    if a.no_import:
+        try:
+            ok = os.path.exists(db) and sqlite3.connect(db).execute("PRAGMA user_version").fetchone()[0] >= 2
+        except sqlite3.Error:
+            ok = False
+        if not ok:
+            cli_query.emit({"error": "no usable database at %s; run `tracker import` first" % db})
+            return 1
+        return cli_query.main(db, cfg, **args)
+    try:
+        fresh = not os.path.exists(db)
+        conn = ingest.connect(db)
+        pending = sum(1 for p, _, _ in ingest.discover(source) if not conn.execute("SELECT 1 FROM files WHERE path=?", (str(p),)).fetchone())
+        slow = fresh or pending > 50
+        t0 = time.time()
+        if slow:
+            print("tracker: importing %d new transcript files, this can take a few minutes the first time" % pending, file=sys.stderr)
+        ingest.run(conn, source)
+        setup.derive(conn, setup.stale(conn))
+        rules = classify.load_rules()
+        try:
+            classify.classify(conn, rules, classify.stale_sessions(conn, classify.rules_hash(rules)))
+        except classify.RulesError as e:
+            print("warning: work types: %s" % e, file=sys.stderr)
+        conn.close()
+        if slow:
+            print("tracker: import done in %.0f s" % (time.time() - t0), file=sys.stderr)
+    except classify.RulesError as e:  # rules file unreadable: the import itself is fine
+        print("warning: work types: %s" % e, file=sys.stderr)
+    except Exception as e:  # any failed import is a JSON error, not a traceback
+        cli_query.emit({"error": "import failed: %s" % (str(e) or type(e).__name__)})
+        return 1
+    return cli_query.main(db, cfg, **args)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="tracker")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -55,8 +105,20 @@ def main(argv=None):
     v = sub.add_parser("serve", help="open the local dashboard (runs an import first)")
     v.add_argument("--port", type=int, default=8799)
     v.add_argument("--no-open", action="store_true", help="do not open a browser")
+    q = sub.add_parser("query", help="read-only query, JSON on stdout (runs an import first unless --no-import)")
+    q.add_argument("--sql", help="one SELECT; {filter} and {sessions} placeholders and :variables work")
+    q.add_argument("--panel", help='"Dashboard/Panel title"')
+    q.add_argument("--var", action="append", default=[], metavar="NAME=VALUE", help="variable for --panel or --sql, repeatable")
+    q.add_argument("--list", action="store_true", help="list panels and the variables they use")
+    q.add_argument("--no-import", action="store_true", help="skip the import (faster)")
+    sub.add_parser("schema", help="print the schema doc for agents")
     a = p.parse_args(argv)
     db, source = paths()
+    if a.cmd == "schema":
+        print(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "SCHEMA.md")).read(), end="")
+        return
+    if a.cmd == "query":
+        sys.exit(query_command(a, db, source))
     conn = ingest.connect(db)
     counts = ingest.run(conn, source, full=getattr(a, "full", False))
     types = counts.pop("skipped_types")

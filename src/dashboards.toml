@@ -100,6 +100,16 @@ sql = """{filter} SELECT mcp_server AS server, mcp_tool AS tool, COUNT(*) AS cal
   SUM(COALESCE(is_error, 0)) AS errors FROM tool_calls JOIN f USING (session_id)
   WHERE kind = 'mcp' GROUP BY mcp_server, mcp_tool ORDER BY COUNT(*) DESC"""
 
+# Servers named in a session's tool listing; used means at least one call to that server in that session, so used never exceeds loaded.
+# Calls to servers a session did not list are left out here (they still show in the MCP calls panel).
+[[dashboards.panels]]
+title = "Loaded vs used"
+kind = "table"
+sql = """{filter} SELECT i.item AS server, COUNT(DISTINCT i.session_id) AS sessions_loaded,
+  COUNT(DISTINCT t.session_id) AS sessions_used, COUNT(t.tool_use_id) AS calls
+  FROM setup_items i LEFT JOIN tool_calls t ON t.session_id = i.session_id AND t.kind = 'mcp' AND t.mcp_server = i.item
+  WHERE i.kind = 'mcp' AND i.session_id IN (SELECT session_id FROM f) GROUP BY i.item ORDER BY i.item"""
+
 [[dashboards]]
 name = "Skills"
 
@@ -110,6 +120,15 @@ title = "Skill uses"
 kind = "table"
 sql = """{filter} SELECT skill, SUM(via = 'tool') AS via_tool, SUM(via = 'slash') AS via_slash
   FROM skill_uses_shown JOIN f USING (session_id) GROUP BY skill ORDER BY COUNT(*) DESC"""
+
+# Skills named in a session's skill listing: sessions that had it loaded, and sessions that used it (same rule as above), so used never
+# exceeds loaded. Uses of skills a session did not list are left out here (they still show in Skill uses).
+[[dashboards.panels]]
+title = "Loaded vs used"
+kind = "table"
+sql = """{filter} SELECT i.item AS skill, COUNT(DISTINCT i.session_id) AS sessions_loaded, COUNT(DISTINCT u.session_id) AS sessions_used
+  FROM setup_items i LEFT JOIN skill_uses_shown u ON u.session_id = i.session_id AND u.skill = i.item
+  WHERE i.kind = 'skill' AND i.session_id IN (SELECT session_id FROM f) GROUP BY i.item ORDER BY i.item"""
 
 [[dashboards]]
 name = "Subagents"
@@ -151,6 +170,20 @@ sql = """{filter} SELECT c.project, datetime(c.started_at, 'unixepoch', 'localti
   FROM setup_changes c JOIN f ON f.session_id = c.session_id
   WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = c.session_id AND m.model = :model))
   ORDER BY c.started_at DESC LIMIT 200"""
+
+# Skills and MCP servers actually used, per setup. One row per setup and name; sessions is how many of the setup's sessions used it.
+[[dashboards.panels]]
+title = "Usage per setup"
+kind = "table"
+sql = """{filter}, fm AS (SELECT session_id FROM f WHERE (:model IS NULL OR EXISTS
+    (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model))),
+  u AS (SELECT session_id, 'skill' AS kind, skill AS name, COUNT(*) AS calls FROM skill_uses_shown
+      WHERE session_id IN (SELECT session_id FROM fm) GROUP BY session_id, skill
+    UNION ALL
+    SELECT session_id, 'mcp', mcp_server, COUNT(*) FROM tool_calls
+      WHERE kind = 'mcp' AND mcp_server IS NOT NULL AND session_id IN (SELECT session_id FROM fm) GROUP BY session_id, mcp_server)
+  SELECT ss.setup_id AS setup, u.kind, u.name, SUM(u.calls) AS calls, COUNT(*) AS sessions
+  FROM u JOIN session_setup ss USING (session_id) GROUP BY ss.setup_id, u.kind, u.name ORDER BY ss.setup_id, u.name, u.kind"""
 
 [[dashboards]]
 name = "Work types"

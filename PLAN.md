@@ -1,6 +1,6 @@
 # ai_agent_tracker: spec, plan, tracker
 
-Status: Phases 1 to 3 done and committed. Phase 4 (agent access) next.
+Status: Phases 1 to 4 done and committed. Phase 5 (MCP server) was dropped by the user. Remaining: merge the branches.
 
 ## Intent and why
 People tune their AI coding agent setup (skills, plugins, MCP servers, CLAUDE.md, model, effort) without numbers. This tool is "Splunk for agent logs": it turns local agent transcripts into clean, queryable data (tokens, time, tool calls, MCP calls, skill use) so the user can compare setups themselves. The tool reports facts. It never judges a setup.
@@ -172,9 +172,23 @@ Review fixes (applied after the first Phase 3 build): schema scripts are idempot
 
 ### Phase 4: agent access
 Skipped on purpose: MCP server (dropped), writes from agents.
-- [ ] 4.1 `tracker query --sql "<SELECT>"` and `tracker query --panel <dashboard>/<panel> --var project=x`: JSON array of objects on stdout, errors as `{"error": ...}` with exit 1. Same read-only rules as `/api/sql`, and it must call `queries.add_functions` (the `median` aggregate) on its connection like `serve.query` does. `tracker query --list` lists panels and variables.
-- [ ] 4.2 `SCHEMA.md` (under 80 lines): tables, columns with units, dedupe and time rules, project rule, five example queries. `tracker schema` prints it.
-- [ ] 4.3 `tests/test_query.py`: JSON parses, panel results equal `/api/panel` results, writes rejected, every example query in `SCHEMA.md` runs on the fixture DB. Phase review and commit.
+- [x] 4.1 `tracker query --sql "<SELECT>"` and `tracker query --panel <dashboard>/<panel> --var project=x`: JSON array of objects on stdout, errors as `{"error": ...}` with exit 1. Same read-only rules as `/api/sql`, and it must call `queries.add_functions` (the `median` aggregate) on its connection like `serve.query` does. `tracker query --list` lists panels and variables.
+- [x] 4.2 `SCHEMA.md` (under 80 lines): tables, columns with units, dedupe and time rules, project rule, five example queries. `tracker schema` prints it.
+- [x] 4.3 `tests/test_query.py`: JSON parses, panel results equal `/api/panel` results, writes rejected, every example query in `SCHEMA.md` runs on the fixture DB. Phase review and commit. (Tests written; the phase review and the commit are left to the user.)
+
+Choices made in Phase 4:
+- `tracker query` reuses `serve.query` (read-only connection, authorizer, row and time limits, `median`). `serve.py` gained `find_panel` and `run_sql` so the CLI and `/api/panel` share one path; `src/cli_query.py` only parses arguments and prints JSON. `--sql` also expands `{filter}` and `{sessions}` and binds every variable, which `/api/sql` does not; the read-only rules are the same.
+- Stdout is JSON only: import counts are not printed, a work type rules error becomes a stderr warning and the query still runs. `--list` and `--no-import` skip the import. `--list` returns `{panel, kind, vars}` per panel. A result cut at 5,000 rows warns on stderr.
+- `SCHEMA.md` lives in `src/` and its example queries are the five fenced `sql` blocks, which the test runs.
+- Extra panels: "Loaded vs used" on Skills (sessions loaded and used per listed skill) and on Tools and MCP (per MCP server: sessions loaded, sessions used, calls; servers, not tools, because tools come from a listing delta), and "Usage per setup" on Setups (skills and MCP servers used per setup, with calls and sessions). The first two use only project and since, like the other panels on their dashboards; the setup panel also honours model. Skill uses outside a session's listing do not appear in "Loaded vs used".
+- `test_serve.py` and `sanity_dashboard.py` need local sockets; where they are blocked, every shipped panel is run through `serve.run_panel` instead (also done in `test_query.py`).
+
+Review fixes (Phase 4):
+- Migrations wait for the lock: `ingest.connect` uses a 30 s timeout and busy timeout, and retries the switch to WAL, which could fail with "database is locked" even with a busy handler. The thread test now uses 8 starters over 8 rounds and checks the tables exist.
+- `since` and `idle` are validated in `serve.bind`, so `/api/panel` and `tracker query` agree: `since` is `all` or whole days (`7d` accepted), `idle` is whole seconds.
+- `tracker query` always prints JSON (bytes as hex, nan and inf as null), validates the mode, `--var`, and panel id before the import, resolves panel ids against every dashboard name (slashes allowed), prints first-import progress on stderr, and turns a failed import or a missing database under `--no-import` into a JSON error.
+- "Loaded vs used" joins used to loaded per session and name, so used never exceeds loaded; uses of unlisted items are excluded there and still show in Skill uses and MCP calls.
+- `SCHEMA.md` states input excludes cache, the fan-out rule, subagent rows, `{filter}` dropping NULL projects, and the variable forms; two example tests assert real values.
 
 ### Later, not planned in detail
 - Other agents via `tracker add` (write one usage row: agent, session, model, tokens, timestamps).

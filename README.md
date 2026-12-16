@@ -12,8 +12,16 @@ tracker report                       # import new lines, then print tables
 tracker report --since 7d --project myapp --idle 600
 tracker serve                        # import, then open the dashboard at 127.0.0.1:8799 (--port, --no-open)
 tracker import --full                # re-read every surviving transcript from the start
+tracker query --list                 # JSON: every dashboard panel and the variables it uses
+tracker query --sql "SELECT ..."     # one read-only SELECT, JSON array of objects on stdout (errors: {"error": ...}, exit 1)
+tracker query --panel "Skills/Loaded vs used" --var project=myapp --var since=30
+tracker schema                       # print the schema doc for agents (src/SCHEMA.md)
 tracker classify                     # re-run work type classification on every turn (import already does new or changed ones)
 ```
+
+`query` details: the first run on a new database imports every transcript, which can take a few minutes on a large history (one line on stderr says so before and after; stdout stays JSON). After that the import is a second or less. `--no-import` skips it for speed, but needs a database, so run `tracker import` once first (otherwise you get a JSON error saying so). A repeated `--var name=value` keeps the last one. `since` is whole days (`7` or `7d`) or `all`, `idle` is whole seconds. Mistakes in the arguments fail before any import. Panel ids are `Dashboard/Panel title` as printed by `--list`.
+
+Agent tip: tell your agent to run `tracker schema`, then `tracker query` (add `--no-import` for speed). `query` imports new lines first, prints only JSON on stdout, uses the same read-only rules as the dashboard (one SELECT, 5,000 rows, 30 s), and takes `{filter}` and `{sessions}` placeholders and `--var` values like the dashboard does.
 
 Your own dashboards go in `~/.claude/tracker/dashboards.toml` (env `TRACKER_DASHBOARDS`); a dashboard with the same name as a shipped one replaces it. Format: see the comments in `src/dashboards.toml`.
 
@@ -42,6 +50,7 @@ python3 -I tracker/tests/test_ingest.py
 python3 -I tracker/tests/test_report.py
 python3 -I tracker/tests/test_serve.py
 python3 -I tracker/tests/test_classify.py
+python3 -I tracker/tests/test_query.py
 python3 -I tracker/tests/sanity_dashboard.py   # manual: dashboard Overview totals vs report totals on real transcripts
 python3 -I tracker/tests/sanity_real.py   # manual: imports your real transcripts into a temp DB, prints totals only
 ```
