@@ -1,0 +1,124 @@
+# Shipped dashboards. A user file (env TRACKER_DASHBOARDS, default ~/.claude/tracker/dashboards.toml)
+# is loaded after this one: same variable or dashboard name replaces it, new names are added.
+#
+# Variables are SQL named parameters (:project, :model, :since, :idle). "all" binds NULL, digits bind
+# as integers. Panel SQL may start with {filter} (CTE f: sessions after the variable filters) or
+# {sessions} (CTE s: one row per session with time, token, and tool totals). Columns ending in _s
+# are shown as durations. Every panel must use every variable its dashboard shows, except :idle, which only
+# matters to panels with time columns (tests check this). With :model set, session panels keep the sessions
+# that used that model. A column named project is shown by its short name. Times are local time.
+
+[vars.project]
+label = "Project"
+default = "all"
+options_sql = "SELECT DISTINCT project FROM sessions WHERE project IS NOT NULL ORDER BY 1"
+
+[vars.model]
+label = "Model"
+default = "all"
+options_sql = "SELECT DISTINCT model FROM messages WHERE model IS NOT NULL ORDER BY 1"
+
+[vars.since]
+label = "Last N days"
+default = "all"
+options = ["all", "7", "30"]
+
+[vars.idle]
+label = "Idle cutoff (s)"
+default = "300"
+options = ["60", "300", "900", "1800"]
+
+[[dashboards]]
+name = "Overview"
+
+[[dashboards.panels]]
+title = "Totals"
+kind = "stat"
+sql = """{sessions} SELECT COUNT(*) AS sessions, COALESCE(SUM(prompts), 0) AS prompts,
+  COALESCE(SUM(active_s), 0) AS active_s, COALESCE(SUM(agent_s), 0) AS agent_s,
+  COALESCE(SUM(i), 0) AS input, COALESCE(SUM(o), 0) AS output,
+  COALESCE(SUM(cr), 0) AS cache_read, COALESCE(SUM(cw), 0) AS cache_write,
+  COALESCE(SUM(calls), 0) AS tool_calls, COALESCE(SUM(mcp), 0) AS mcp_calls,
+  COALESCE(SUM(skills), 0) AS skill_uses FROM s
+  WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.session_id AND m.model = :model))"""
+
+[[dashboards.panels]]
+title = "Output tokens per day"
+kind = "bar"
+sql = """{filter} SELECT date(m.ts, 'unixepoch', 'localtime') AS day_local, SUM(m.output_tokens) AS output
+  FROM messages m JOIN f USING (session_id) WHERE (:model IS NULL OR m.model = :model)
+  GROUP BY day_local ORDER BY day_local"""
+
+[[dashboards]]
+name = "Projects"
+
+[[dashboards.panels]]
+title = "By project"
+kind = "table"
+sql = """{sessions} SELECT project, COUNT(*) AS sessions, SUM(prompts) AS prompts, SUM(active_s) AS active_s,
+  SUM(agent_s) AS agent_s, SUM(i) AS input, SUM(o) AS output, SUM(cr) AS cache_read, SUM(cw) AS cache_write,
+  SUM(calls) AS tool_calls, SUM(mcp) AS mcp_calls, SUM(skills) AS skill_uses
+  FROM s GROUP BY project ORDER BY SUM(o) DESC"""
+
+[[dashboards]]
+name = "Sessions"
+
+[[dashboards.panels]]
+title = "Latest 100 sessions"
+kind = "table"
+sql = """{sessions} SELECT substr(session_id, 1, 8) AS session, project,
+  datetime(started_at, 'unixepoch', 'localtime') AS started_local, prompts, wall_s, active_s, agent_s,
+  i AS input, o AS output, cr AS cache_read, cw AS cache_write, calls AS tool_calls, mcp AS mcp_calls,
+  skills AS skill_uses FROM s ORDER BY started_at DESC LIMIT 100"""
+
+[[dashboards]]
+name = "Models"
+
+[[dashboards.panels]]
+title = "By model"
+kind = "table"
+sql = """{filter}, tcm AS (SELECT message_id, COUNT(*) n, SUM(kind = 'mcp') mcp FROM tool_calls GROUP BY message_id)
+  SELECT m.model, COUNT(*) AS messages, COUNT(DISTINCT m.session_id) AS sessions,
+  SUM(input_tokens) AS input, SUM(output_tokens) AS output, SUM(cache_read_tokens) AS cache_read,
+  SUM(cache_write_tokens) AS cache_write, SUM(COALESCE(n, 0)) AS tool_calls, SUM(COALESCE(mcp, 0)) AS mcp_calls
+  FROM messages m JOIN f USING (session_id) LEFT JOIN tcm USING (message_id)
+  WHERE (:model IS NULL OR m.model = :model) GROUP BY m.model ORDER BY SUM(output_tokens) DESC"""
+
+[[dashboards]]
+name = "Tools and MCP"
+
+[[dashboards.panels]]
+title = "Tool calls (top 100)"
+kind = "table"
+sql = """{filter} SELECT name AS tool, COUNT(*) AS calls, SUM(COALESCE(is_error, 0)) AS errors
+  FROM tool_calls JOIN f USING (session_id) GROUP BY name ORDER BY COUNT(*) DESC LIMIT 100"""
+
+[[dashboards.panels]]
+title = "MCP calls"
+kind = "table"
+sql = """{filter} SELECT mcp_server AS server, mcp_tool AS tool, COUNT(*) AS calls,
+  SUM(COALESCE(is_error, 0)) AS errors FROM tool_calls JOIN f USING (session_id)
+  WHERE kind = 'mcp' GROUP BY mcp_server, mcp_tool ORDER BY COUNT(*) DESC"""
+
+[[dashboards]]
+name = "Skills"
+
+[[dashboards.panels]]
+title = "Skill uses"
+kind = "table"
+sql = """{filter} SELECT skill, SUM(via = 'tool') AS via_tool, SUM(via = 'slash') AS via_slash
+  FROM skill_uses JOIN f USING (session_id) GROUP BY skill ORDER BY COUNT(*) DESC"""
+
+[[dashboards]]
+name = "Subagents"
+
+[[dashboards.panels]]
+title = "By subagent type"
+kind = "table"
+sql = """{filter}, a AS (SELECT agent_id, COALESCE(agent_type, '?') AS agent_type FROM agents
+    WHERE session_id IN (SELECT session_id FROM f)),
+  tk AS (SELECT agent_id, SUM(input_tokens) i, SUM(output_tokens) o, SUM(cache_read_tokens) cr,
+    SUM(cache_write_tokens) cw FROM messages WHERE agent_id IS NOT NULL GROUP BY agent_id)
+  SELECT agent_type AS type, COUNT(*) AS runs, SUM(COALESCE(i, 0)) AS input, SUM(COALESCE(o, 0)) AS output,
+  SUM(COALESCE(cr, 0)) AS cache_read, SUM(COALESCE(cw, 0)) AS cache_write
+  FROM a LEFT JOIN tk USING (agent_id) GROUP BY agent_type ORDER BY COUNT(*) DESC"""

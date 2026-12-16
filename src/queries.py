@@ -1,9 +1,9 @@
 """Time math and report queries. Time is computed from stored activity timestamps at query time."""
 import os
-import time
+from collections import Counter
 
 FILTER = """WITH f AS (SELECT * FROM sessions WHERE project IS NOT NULL
-  AND (:since IS NULL OR started_at >= :since)
+  AND (:since IS NULL OR started_at >= strftime('%s', 'now') - :since * 86400)
   AND (:project IS NULL OR project = :project OR project LIKE '%/' || :project))"""
 
 # One row per session: wall, active, and agent seconds plus token, tool, and skill totals.
@@ -64,7 +64,7 @@ SECTIONS = [
 
 def params(since="all", project=None, idle=300):
     days = None if since == "all" else int(since.rstrip("d"))
-    return {"since": None if days is None else time.time() - days * 86400, "project": project, "idle": idle}
+    return {"since": days, "project": project, "idle": idle}
 
 
 def session_times(conn, idle=300):
@@ -73,14 +73,21 @@ def session_times(conn, idle=300):
     return {r[0]: r[1:] for r in rows}
 
 
+def short_names(conn):
+    """{project path: display name}: last path component, last two when two projects share it."""
+    paths = [r[0] for r in conn.execute("SELECT DISTINCT project FROM sessions WHERE project IS NOT NULL")]
+    count = Counter(os.path.basename(p) for p in paths)
+    return {p: "/".join(p.split("/")[-2 if count[os.path.basename(p)] > 1 else -1:]) for p in paths}
+
+
 def report(conn, since="all", project=None, idle=300):
-    """[(title, headers, rows)]. Project display names are the last path component."""
-    out = []
+    """[(title, headers, rows)]. Project display names come from short_names."""
+    out, names = [], short_names(conn)
     for title, heads, sql in SECTIONS:
         rows = [list(r) for r in conn.execute(sql, params(since, project, idle))]
         for r in rows:
             for i, h in enumerate(heads):
                 if h == "project":
-                    r[i] = os.path.basename(r[i])
+                    r[i] = names.get(r[i], r[i])
         out.append((title, heads, rows))
     return out

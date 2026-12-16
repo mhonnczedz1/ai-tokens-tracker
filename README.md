@@ -10,8 +10,11 @@ Requires Python 3.11 or newer. Standard library only, no network.
 alias tracker='python3 <path-to-this-repo>/tracker/src/tracker.py'
 tracker report                       # import new lines, then print tables
 tracker report --since 7d --project myapp --idle 600
+tracker serve                        # import, then open the dashboard at 127.0.0.1:8799 (--port, --no-open)
 tracker import --full                # re-read every surviving transcript from the start
 ```
+
+Your own dashboards go in `~/.claude/tracker/dashboards.toml` (env `TRACKER_DASHBOARDS`); a dashboard with the same name as a shipped one replaces it. Format: see the comments in `src/dashboards.toml`.
 
 Every command imports new transcript lines first, so there is no daemon and no hook. The database is `~/.claude/tracker/tracker.db` (override with `TRACKER_DB`); transcripts are read from `~/.claude/projects` (override with `TRACKER_SOURCE`). The tracker only reads `~/.claude`.
 
@@ -33,6 +36,8 @@ Known limit: a transcript rewritten to the same size or larger is treated as gro
 ```bash
 python3 -I tracker/tests/test_ingest.py
 python3 -I tracker/tests/test_report.py
+python3 -I tracker/tests/test_serve.py
+python3 -I tracker/tests/sanity_dashboard.py   # manual: dashboard Overview totals vs report totals on real transcripts
 python3 -I tracker/tests/sanity_real.py   # manual: imports your real transcripts into a temp DB, prints totals only
 ```
 

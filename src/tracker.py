@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local usage tracker for Claude Code transcripts. Commands: import, report."""
+"""Local usage tracker for Claude Code transcripts. Commands: import, report, serve."""
 import sys
 
 
@@ -49,6 +49,9 @@ def main(argv=None):
     r.add_argument("--since", default="all", choices=["7d", "30d", "all"])
     r.add_argument("--project", help="project path or its last component")
     r.add_argument("--idle", type=int, default=300, help="idle cutoff in seconds for active time")
+    v = sub.add_parser("serve", help="open the local dashboard (runs an import first)")
+    v.add_argument("--port", type=int, default=8799)
+    v.add_argument("--no-open", action="store_true", help="do not open a browser")
     a = p.parse_args(argv)
     db, source = paths()
     conn = ingest.connect(db)
@@ -58,6 +61,10 @@ def main(argv=None):
         print(", ".join("%s %d" % (k.replace("_", " "), v) for k, v in counts.items()))
         if types:
             print("skipped by type: " + ", ".join("%s %d" % t for t in types.most_common()))
+    elif a.cmd == "serve":
+        conn.close()
+        import serve
+        serve.run(db, a.port, not a.no_open)
     else:
         print("\n".join(table(*s) for s in queries.report(conn, a.since, a.project, a.idle)))
 

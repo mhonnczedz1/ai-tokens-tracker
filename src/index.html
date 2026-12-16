@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Tracker</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root { color-scheme: light dark; --bg: #fff; --fg: #1d1d1f; --mute: #6e6e73; --line: #d2d2d7; --bar: #5b8def; --card: #f5f5f7; }
+@media (prefers-color-scheme: dark) { :root { --bg: #1c1c1e; --fg: #f2f2f7; --mute: #98989f; --line: #3a3a3c; --bar: #6fa0ff; --card: #2c2c2e; } }
+body { font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--fg); margin: 0; padding: 16px 24px; }
+nav button, #run { font: inherit; color: inherit; background: none; border: 1px solid var(--line); border-radius: 6px; padding: 4px 12px; margin: 0 4px 4px 0; cursor: pointer; }
+nav button.on { background: var(--card); font-weight: 600; }
+label { margin-right: 16px; color: var(--mute); } select { font: inherit; margin-left: 4px; }
+h2 { font-size: 15px; margin: 24px 0 8px; }
+.wrap { max-height: 480px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+table { border-collapse: collapse; width: 100%; }
+th, td { padding: 4px 10px; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--line); }
+th { position: sticky; top: 0; background: var(--card); }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.tiles { display: flex; flex-wrap: wrap; gap: 12px; }
+.tile { background: var(--card); border-radius: 8px; padding: 10px 16px; min-width: 110px; }
+.tile b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; } .tile span { color: var(--mute); }
+.bar { display: grid; grid-template-columns: 110px 1fr 110px; gap: 8px; align-items: center; margin: 2px 0; }
+.bar i { display: block; height: 14px; background: var(--bar); border-radius: 3px; } .bar em { font-style: normal; text-align: right; font-variant-numeric: tabular-nums; }
+textarea { width: 100%; box-sizing: border-box; height: 90px; font: 13px ui-monospace, Menlo, monospace; background: var(--card); color: inherit; border: 1px solid var(--line); border-radius: 6px; }
+.err { color: #d70015; } .mute { color: var(--mute); }
+</style></head><body>
+<div id="errors" class="err" style="display: none; border: 1px solid; border-radius: 6px; padding: 6px 12px; margin-bottom: 8px"></div>
+<nav id="tabs"></nav><div id="vars" style="margin: 8px 0"></div><div id="panels"></div>
+<details style="margin-top: 32px"><summary>SQL</summary>
+<textarea id="sql" spellcheck="false">SELECT name AS tool, COUNT(*) AS calls FROM tool_calls GROUP BY name ORDER BY calls DESC</textarea>
+<div><button id="run">Run</button> <span class="mute">one read-only SELECT or WITH statement, up to 5,000 rows</span></div>
+<div id="sqlout"></div></details>
+<script>
+const $ = id => document.getElementById(id);
+const h = (tag, cls, ...kids) => { const e = document.createElement(tag); if (cls) e.className = cls; e.append(...kids); return e; };
+const label = c => c.replace(/_s$/, "").replace(/_/g, " ");
+const hms = s => { s = Math.round(s); return s >= 3600 ? Math.floor(s / 3600) + "h " + Math.floor(s % 3600 / 60) + "m " + s % 60 + "s" : s >= 60 ? Math.floor(s / 60) + "m " + s % 60 + "s" : s + "s"; };
+const fmt = (c, v) => v === null ? "" : typeof v !== "number" ? String(v) : c.endsWith("_s") ? hms(v) : v.toLocaleString("en-US");
+let cfg, current, values = {};
+
+function table(res) {
+  const t = h("table"), head = h("tr");
+  res.columns.forEach(c => head.append(h("th", "", label(c))));
+  t.append(head);
+  res.rows.forEach(r => { const tr = h("tr"); r.forEach((v, i) => tr.append(h("td", typeof v === "number" ? "num" : "", fmt(res.columns[i], v)))); t.append(tr); });
+  const wrap = h("div", "wrap", t);
+  return res.truncated ? h("div", "", wrap, h("div", "mute", "Showing the first 5,000 rows.")) : wrap;
+}
+
+function render(res) {
+  if (res.kind === "stat") {
+    const box = h("div", "tiles");
+    res.columns.forEach((c, i) => box.append(h("div", "tile", h("b", "", res.rows.length ? fmt(c, res.rows[0][i]) : ""), h("span", "", label(c)))));
+    return box;
+  }
+  if (res.kind === "bar") {
+    const max = Math.max(1, ...res.rows.map(r => r[1] || 0)), box = h("div");
+    res.rows.forEach(r => { const i = h("i"); i.style.width = (100 * (r[1] || 0) / max) + "%"; box.append(h("div", "bar", h("span", "", String(r[0])), h("div", "", i), h("em", "", fmt(res.columns[1], r[1])))); });
+    return box;
+  }
+  return table(res);
+}
+
+async function post(path, body) { const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); return r.json(); }
+const fail = e => { const b = $("errors"); b.style.display = "block"; b.append(h("div", "", String(e))); };
+
+async function load() {
+  const d = cfg.dashboards.find(x => x.name === current), box = $("panels");
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.textContent === current));
+  $("vars").replaceChildren(...d.vars.map(n => {
+    const v = cfg.vars[n], sel = h("select");
+    v.options.forEach(o => { const op = h("option", "", o.label); op.value = o.value; sel.append(op); });
+    sel.value = values[n] ?? v.default;
+    sel.onchange = () => { values[n] = sel.value; load(); };
+    return h("label", "", v.label, sel);
+  }));
+  box.replaceChildren();
+  for (const p of d.panels) {
+    const body = h("div", "mute", "Loading..."), qs = new URLSearchParams({ d: current, p: p.title });
+    d.vars.forEach(n => qs.set(n, values[n] ?? cfg.vars[n].default));
+    box.append(h("h2", "", p.title), body);
+    fetch("/api/panel?" + qs).then(r => r.json()).then(res => body.replaceWith(res.error ? h("div", "err", res.error) : render(res))).catch(e => body.replaceWith(h("div", "err", String(e))));
+  }
+}
+
+$("run").onclick = async () => {
+  try {
+    const res = await post("/api/sql", { sql: $("sql").value });
+    $("sqlout").replaceChildren(res.error ? h("div", "err", res.error) : table(res));
+  } catch (e) { $("sqlout").replaceChildren(h("div", "err", String(e))); }
+};
+fetch("/api/dashboards").then(r => r.json()).then(c => {
+  cfg = c;
+  (c.errors || []).forEach(fail);
+  if (!c.dashboards.length) return fail("No dashboards available.");
+  current = c.dashboards[0].name;
+  c.dashboards.forEach(d => { const b = h("button", "", d.name); b.onclick = () => { current = d.name; load(); }; $("tabs").append(b); });
+  load();
+}).catch(fail);
+</script></body></html>

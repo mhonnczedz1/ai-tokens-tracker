@@ -1,6 +1,6 @@
 # ai_agent_tracker: spec, plan, tracker
 
-Status: Phase 1 done and committed. Phase 2 (dashboard) next.
+Status: Phases 1 and 2 done and committed. Phase 3 (setup snapshots and work types) next.
 
 ## Intent and why
 People tune their AI coding agent setup (skills, plugins, MCP servers, CLAUDE.md, model, effort) without numbers. This tool is "Splunk for agent logs": it turns local agent transcripts into clean, queryable data (tokens, time, tool calls, MCP calls, skill use) so the user can compare setups themselves. The tool reports facts. It never judges a setup.
@@ -143,11 +143,13 @@ Review fixes (applied before 1.10): human-prompt fallback excludes compact summa
 
 ### Phase 2: dashboard with variables and shipped queries
 Skipped on purpose: charts beyond CSS bars, saved user edits from the UI, CSV export, auth.
-- [ ] 2.1 `dashboards.toml`: `[vars.*]` with `label`, `default`, and either `options = [...]` or `options_sql` (project, model, since, idle). `[[dashboards]]` with `name` and `[[dashboards.panels]]` (`title`, `kind = "table" | "bar" | "stat"`, `sql`). Variables are SQL named parameters; "all" binds NULL, queries use `(:project IS NULL OR project = :project)`. Shipped dashboards: Overview (stat totals, tokens per day), Projects, Sessions, Models, Tools and MCP, Skills, Subagents. A user file `~/.claude/tracker/dashboards.toml` is loaded after the shipped one; same dashboard name replaces it.
-- [ ] 2.2 `serve.py`: `ThreadingHTTPServer` on `127.0.0.1`, `--port` default 8765. Routes: `/` (index.html), `GET /api/dashboards`, `GET /api/panel?d=&p=&<vars>`, `POST /api/sql`. All queries on a read-only connection (`file:...?mode=ro`, `PRAGMA query_only=ON`), single statement, 5,000-row cap, errors returned as JSON. `tracker serve` imports first, then opens the browser with `webbrowser`.
-- [ ] 2.3 `index.html`: dashboard tabs, one dropdown per variable used, panels rendered as tables, stat tiles, or CSS width bars; collapsed "SQL" box with a results table. No external URLs (test greps for `http` outside `127.0.0.1`).
-- [ ] 2.4 `tests/test_serve.py`: server on port 0 in a thread over the fixture DB; every shipped panel runs with vars at "all" and at a specific value; `/api/sql` returns rows for a SELECT and an error for `DELETE`, `ATTACH`, and two statements; server address is `127.0.0.1`.
-- [ ] 2.5 Manual check on real data: open the dashboard, confirm Overview totals equal `tracker report` totals. Phase review and commit.
+- [x] 2.1 `dashboards.toml`: `[vars.*]` with `label`, `default`, and either `options = [...]` or `options_sql` (project, model, since, idle). `[[dashboards]]` with `name` and `[[dashboards.panels]]` (`title`, `kind = "table" | "bar" | "stat"`, `sql`). Variables are SQL named parameters; "all" binds NULL, queries use `(:project IS NULL OR project = :project)`. Shipped dashboards: Overview (stat totals, tokens per day), Projects, Sessions, Models, Tools and MCP, Skills, Subagents. A user file `~/.claude/tracker/dashboards.toml` is loaded after the shipped one; same dashboard name replaces it.
+- [x] 2.2 `serve.py`: `ThreadingHTTPServer` on `127.0.0.1`, `--port` default 8799. Routes: `/` (index.html), `GET /api/dashboards`, `GET /api/panel?d=&p=&<vars>`, `POST /api/sql`. All queries on a read-only connection (`file:...?mode=ro`, `PRAGMA query_only=ON`), single statement, 5,000-row cap, errors returned as JSON. `tracker serve` imports first, then opens the browser with `webbrowser`.
+- [x] 2.3 `index.html`: dashboard tabs, one dropdown per variable used, panels rendered as tables, stat tiles, or CSS width bars; collapsed "SQL" box with a results table. No external URLs (test greps for `http` outside `127.0.0.1`).
+- [x] 2.4 `tests/test_serve.py`: server on port 0 in a thread over the fixture DB; every shipped panel runs with vars at "all" and at a specific value; `/api/sql` returns rows for a SELECT and an error for `DELETE`, `ATTACH`, and two statements; server address is `127.0.0.1`.
+- [x] 2.5 Manual check on real data: open the dashboard, confirm Overview totals equal `tracker report` totals. Phase review and commit.
+
+Review fixes (applied before 2.5): POST needs `Content-Type: application/json` (415), any foreign `Origin` is refused (403), body size 0 to 1,000,000 (413); string and blob length limit of 10 MB on the read-only connection; conversion errors return JSON; `dashboards.toml` entries are validated with messages naming the dashboard, panel, or var, a bad user entry is skipped and listed in `errors` (shown as a banner), and the shipped dashboards stay; the page no longer assumes a dashboard exists and fetch failures show an error; the Overview Totals panel obeys the Model dropdown (sessions that used that model), and a test checks every panel uses every variable its dashboard shows (except `:idle`); day and start times are local time; CSP and `nosniff` headers; default port is 8799, and a busy port prints one line and exits 1.
 
 ### Phase 3: setup snapshots and work types
 Skipped on purpose: scanning `~/.claude` settings or plugin folders (transcripts already carry what was loaded, retroactively), diffs beyond added / removed names, any scoring.
