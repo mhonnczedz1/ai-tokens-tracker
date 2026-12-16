@@ -1,0 +1,39 @@
+# Usage tracker
+
+Turns your local Claude Code transcripts into one SQLite file, so you can compare setups (skills, plugins, MCP servers, CLAUDE.md, model, effort) with numbers. It reports facts only: tokens, time, and counts of tool calls, MCP calls, skill uses, and subagent runs. It never ranks or recommends a setup, and it has no dollar amounts.
+
+Requires Python 3.11 or newer. Standard library only, no network.
+
+## Use
+
+```bash
+alias tracker='python3 <path-to-this-repo>/tracker/src/tracker.py'
+tracker report                       # import new lines, then print tables
+tracker report --since 7d --project myapp --idle 600
+tracker import --full                # re-read every surviving transcript from the start
+```
+
+Every command imports new transcript lines first, so there is no daemon and no hook. The database is `~/.claude/tracker/tracker.db` (override with `TRACKER_DB`); transcripts are read from `~/.claude/projects` (override with `TRACKER_SOURCE`). The tracker only reads `~/.claude`.
+
+## What is stored
+
+- Per response: model, token counts (input, output, cache read, cache write), timestamps, working directory, git branch, version.
+- Per tool call: tool name, MCP server and tool, skill name, subagent type, file path for Read, Edit, Write, NotebookEdit, and the first word of Bash commands (for example `git`).
+- Setup facts: skill names, tool names, and for CLAUDE.md files the path, a content hash, and the length.
+- Never stored: prompt text, model replies, tool output, full Bash commands, file contents.
+
+## Retention
+
+Claude Code deletes old transcripts (30 days by default, see `cleanupPeriodDays` in its settings). Rows already imported are kept even after their transcript is gone, so run any tracker command at least weekly. Raising `cleanupPeriodDays` keeps raw transcripts longer; the tracker never changes it. Do not set it to 0, which disables transcripts entirely.
+
+Known limit: a transcript rewritten to the same size or larger is treated as growth, not re-read; run `tracker import --full` if you suspect that.
+
+## Tests
+
+```bash
+python3 -I tracker/tests/test_ingest.py
+python3 -I tracker/tests/test_report.py
+python3 -I tracker/tests/sanity_real.py   # manual: imports your real transcripts into a temp DB, prints totals only
+```
+
+Plan and progress: [PLAN.md](PLAN.md).
