@@ -11,6 +11,29 @@ from pathlib import Path
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 MIGRATIONS = {1: Path(__file__).with_name("schema_v2.sql")}  # additive scripts only: never drop data
+SCHEMA3 = Path(__file__).with_name("schema_v3.sql")
+V3_COLUMNS = (("messages", "thinking_tokens INTEGER"), ("tool_calls", "bash_cmd TEXT"))
+LISTINGS = {"skill_listing", "deferred_tools_delta", "mcp_instructions_delta", "agent_listing_delta"}
+# Subcommands kept in tool_calls.bash_cmd: only these fixed words are ever stored after the command name.
+SUBCOMMANDS = {
+    "git": "status diff add commit log show branch checkout switch push pull fetch merge rebase stash reset restore rm mv tag worktree remote clone init blame cherry-pick revert",
+    "gh": "pr issue run api repo release auth",
+    "npm yarn pnpm": "install i ci add remove uninstall update test run exec",
+    "npx": "tsc jest vitest eslint prettier playwright mocha",
+    "uv": "add remove sync lock pip run venv tool init",
+    "pip pip3": "install uninstall",
+    "poetry": "add remove install update lock run",
+    "cargo": "add remove update build test check clippy fmt run install",
+    "go": "get mod build test vet run install fmt",
+    "make": "test build lint check all clean install",
+    "brew": "install upgrade uninstall",
+    "docker": "build run compose ps exec logs",
+    "swift": "build test run",
+    "node": "--test",
+}
+SUBCOMMANDS = {h: set(v.split()) for k, v in SUBCOMMANDS.items() for h in k.split()}
+PY_MODULES = {"pytest", "unittest", "pip", "venv", "mypy", "ruff"}
+CD_LIKE = {"cd", "pushd", "popd", "export", "source", ".", "set", "unset", "true"}
 KNOWN = {"assistant", "user", "attachment", "system"}
 # Metadata line types we know and deliberately ignore; anything else is counted as skipped.
 IGNORED = {"last-prompt", "mode", "permission-mode", "queue-operation", "file-history-snapshot",
@@ -40,6 +63,23 @@ def connect(db):
         script = (SCHEMA.read_text() if v == 0 else "") + MIGRATIONS[1].read_text()
         try:
             conn.executescript("BEGIN IMMEDIATE;\n" + script + "\nCOMMIT;")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+    if v < 3:  # version 3 is its own transaction: re-read the version under the lock, add missing columns, then the script
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if conn.execute("PRAGMA user_version").fetchone()[0] < 3:
+                for table, col in V3_COLUMNS:  # ADD COLUMN has no IF NOT EXISTS
+                    if col.split()[0] not in [r[1] for r in conn.execute("PRAGMA table_info(%s)" % table)]:
+                        conn.execute("ALTER TABLE %s ADD COLUMN %s" % (table, col))
+                sql = "\n".join(l for l in SCHEMA3.read_text().splitlines() if not l.lstrip().startswith("--"))
+                for stmt in re.split(r";[ \t]*\n", sql):  # not executescript: it commits first
+                    if stmt.strip().rstrip(";"):
+                        conn.execute(stmt)
+                conn.execute("PRAGMA user_version = 3")
+            conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
@@ -91,13 +131,39 @@ def txt(x):
     return x if isinstance(x, str) else None
 
 
+def head_rest(seg):
+    """(command name, following words) of one shell segment; name is None if it still looks like NAME=value."""
+    w = seg.split()
+    i = 0
+    while i < len(w) and (re.match(r"\w+=", w[i]) or w[i] in ("sudo", "env")):
+        i += 1
+    if i == len(w):
+        return None, []
+    h = os.path.basename(w[i])
+    return (None if "=" in h else h), w[i + 1:]
+
+
 def bash_head(cmd):
-    for w in str(cmd or "").split():
-        if re.match(r"\w+=", w) or w in ("sudo", "env"):
+    return head_rest(str(cmd or ""))[0]
+
+
+def bash_cmd(cmd):
+    """First real command word of a Bash command (cd-like segments skipped) plus an allowlisted subcommand.
+    shortcut: splits on operators even inside quotes, so a quoted "a && b" can end a segment early; harmless, only allowlisted words are kept."""
+    cmd = str(cmd or "")
+    for seg in re.split(r"&&|\|\||[;|\n]", cmd):
+        if seg.split()[:1] and seg.split()[0] in CD_LIKE:
             continue
-        w = os.path.basename(w)
-        return None if "=" in w else w
-    return None
+        h, rest = head_rest(seg)
+        if not h:
+            continue
+        if h == "git":
+            while rest and rest[0].startswith("-"):
+                rest = rest[2:] if rest[0] in ("-C", "-c") else rest[1:]
+        if re.fullmatch(r"python3?", h):
+            return "%s -m %s" % (h, rest[1]) if rest[:1] == ["-m"] and rest[1:2] and rest[1] in PY_MODULES else h
+        return "%s %s" % (h, rest[0]) if rest and rest[0] in SUBCOMMANDS.get(h, ()) else h
+    return bash_head(cmd)
 
 
 def activity(conn, c, ts, kind="other"):
@@ -146,8 +212,10 @@ def handle_line(conn, c, d):
         u = msg.get("usage") if isinstance(msg.get("usage"), dict) else {}
         cc = u.get("cache_creation") if isinstance(u.get("cache_creation"), dict) else {}
         st = u.get("server_tool_use") if isinstance(u.get("server_tool_use"), dict) else {}
+        think = (u.get("output_tokens_details") or {}).get("thinking_tokens") if isinstance(u.get("output_tokens_details"), dict) else None
+        think = think if isinstance(think, (int, float)) and not isinstance(think, bool) else None
         conn.execute(
-            """INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(message_id) DO UPDATE SET
                  input_tokens=MAX(input_tokens, excluded.input_tokens),
                  output_tokens=MAX(output_tokens, excluded.output_tokens),
@@ -156,7 +224,8 @@ def handle_line(conn, c, d):
                  cache_write_5m=MAX(cache_write_5m, excluded.cache_write_5m),
                  cache_write_1h=MAX(cache_write_1h, excluded.cache_write_1h),
                  web_search=MAX(web_search, excluded.web_search),
-                 web_fetch=MAX(web_fetch, excluded.web_fetch)""",
+                 web_fetch=MAX(web_fetch, excluded.web_fetch),
+                 thinking_tokens=COALESCE(MAX(thinking_tokens, excluded.thinking_tokens), thinking_tokens, excluded.thinking_tokens)""",
             (txt(mid) or str(mid), c.src, c.sid, c.agent, side, ts, txt(d.get("requestId")), txt(msg.get("model")),
              num(u.get("input_tokens")), num(u.get("output_tokens")),
              num(u.get("cache_read_input_tokens")), num(u.get("cache_creation_input_tokens")),
@@ -165,7 +234,7 @@ def handle_line(conn, c, d):
              txt(u.get("service_tier")), txt(u.get("speed")), txt(d.get("effort") or d.get("perTurnEffort")),
              txt(d.get("cwd")), txt(d.get("gitBranch")), txt(d.get("version")),
              txt(d.get("attributionSkill")), txt(d.get("attributionPlugin")),
-             txt(d.get("attributionMcpServer")), txt(d.get("attributionAgent")), txt(d.get("attributionMcpTool"))))
+             txt(d.get("attributionMcpServer")), txt(d.get("attributionAgent")), txt(d.get("attributionMcpTool")), think))
         activity(conn, c, ts)
         for b in blocks:
             if b.get("type") == "tool_use":
@@ -198,7 +267,7 @@ def tool_use(conn, c, mid, ts, b):
         return
     name = txt(b.get("name")) or ""
     inp = b.get("input") if isinstance(b.get("input"), dict) else {}
-    kind, server, tool, skill, sub, path, head = "builtin", None, None, None, None, None, None
+    kind, server, tool, skill, sub, path, head, cmd = "builtin", None, None, None, None, None, None, None
     if name.startswith("mcp__"):
         parts = name.split("__")
         kind, server, tool = "mcp", parts[1], "__".join(parts[2:])
@@ -209,9 +278,9 @@ def tool_use(conn, c, mid, ts, b):
     if name in FILE_TOOLS:
         path = txt(inp.get("file_path") or inp.get("notebook_path"))
     if name == "Bash":
-        head = bash_head(inp.get("command"))
-    cur = conn.execute("INSERT OR IGNORE INTO tool_calls VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL)",
-                       (b.get("id"), c.src, mid, c.sid, c.agent, ts, name, kind, server, tool, skill, sub, path, head))
+        head, cmd = bash_head(inp.get("command")), bash_cmd(inp.get("command"))
+    cur = conn.execute("INSERT OR IGNORE INTO tool_calls VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,?)",
+                       (b.get("id"), c.src, mid, c.sid, c.agent, ts, name, kind, server, tool, skill, sub, path, head, cmd))
     if cur.rowcount and kind == "skill" and skill:
         conn.execute("INSERT INTO skill_uses VALUES (?,?,?,?,?,?)", (c.src, c.sid, c.agent, ts, skill, "tool"))
 
@@ -233,6 +302,8 @@ def attachment(conn, c, ts, a):
     elif t == "instructions":
         for f in a.get("files") or []:
             item("instructions", txt(f.get("path")), txt(f.get("content")) or "")
+    if t in LISTINGS:  # size only: the hash and length of the attachment, never its content
+        item("listing", t, json.dumps(a, sort_keys=True))
 
 
 def import_file(conn, path, sid, agent, full, counts):

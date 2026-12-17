@@ -96,7 +96,7 @@ def load_config():
 
 
 def expand(sql):
-    return sql.replace("{filter}", queries.FILTER).replace("{sessions}", queries.SESSIONS)
+    return sql.replace("{filter}", queries.FILTER).replace("{sessions}", queries.SESSIONS).replace("{steps}", queries.STEPS)
 
 
 def one_value(name, val):

@@ -31,10 +31,10 @@ Every command imports new transcript lines first, so there is no daemon and no h
 
 ## What is stored
 
-- Per response: model, token counts (input, output, cache read, cache write), timestamps, working directory, git branch, version.
-- Per tool call: tool name, MCP server and tool, skill name, subagent type, file path for Read, Edit, Write, NotebookEdit, and the first word of Bash commands (for example `git`).
-- Setup facts: skill names, tool names, and for CLAUDE.md files the path, a content hash, and the length.
-- Derived and re-derivable from the rows above (safe to delete, rebuilt on the next run): `session_setup` (one setup snapshot per session) and `turn_work` (one work type per turn).
+- Per response: model, token counts (input, output, thinking, cache read, cache write), timestamps, working directory, git branch, version.
+- Per tool call: tool name, MCP server and tool, skill name, subagent type, file path for Read, Edit, Write, NotebookEdit, and the first word plus allowlisted subcommand of Bash commands (for example `git status`).
+- Setup facts: skill names, tool names, listing sizes (character counts, no text), and for CLAUDE.md files the path, a content hash, and the length.
+- Derived and re-derivable from the rows above (safe to delete, rebuilt on the next run): `session_setup` (one setup snapshot per session), `step_work` (one activity and token attribution per step), and `turn_work` (legacy per-turn work type).
 - Never stored: prompt text, model replies, tool output, full Bash commands, file contents.
 
 ## Retention

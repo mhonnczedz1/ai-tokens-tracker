@@ -31,11 +31,14 @@ def iso(t):
     return datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
-def usage(i, o, cr=0, cw=0, w5=0, w1=0):
-    return {"input_tokens": i, "output_tokens": o, "cache_read_input_tokens": cr,
+def usage(i, o, cr=0, cw=0, w5=0, w1=0, think=None):
+    u = {"input_tokens": i, "output_tokens": o, "cache_read_input_tokens": cr,
             "cache_creation_input_tokens": cw,
             "cache_creation": {"ephemeral_5m_input_tokens": w5, "ephemeral_1h_input_tokens": w1},
             "server_tool_use": {"web_search_requests": 0, "web_fetch_requests": 0}, "service_tier": "standard"}
+    if think is not None:
+        u["output_tokens_details"] = {"thinking_tokens": think}
+    return u
 
 
 class Writer:

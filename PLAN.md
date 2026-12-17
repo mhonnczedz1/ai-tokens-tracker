@@ -1,6 +1,6 @@
 # ai_agent_tracker: spec, plan, tracker
 
-Status: Phases 1 to 4 done and committed. Phase 5 (MCP server) was dropped by the user. Remaining: merge the branches.
+Status: Phases 1 to 4 and Phase 5b (step-level classification) done and committed. Phase 5 (MCP server) was dropped by the user. Remaining: merge the branches.
 
 ## Intent and why
 People tune their AI coding agent setup (skills, plugins, MCP servers, CLAUDE.md, model, effort) without numbers. This tool is "Splunk for agent logs": it turns local agent transcripts into clean, queryable data (tokens, time, tool calls, MCP calls, skill use) so the user can compare setups themselves. The tool reports facts. It never judges a setup.
@@ -113,11 +113,14 @@ claude-code-setup/
       index.html     Phase 2: single static page, vanilla JS, no external assets
       dashboards.toml  Phase 2: shipped dashboards and variables
       work_types.toml  Phase 3: shipped work type rules
+      activities.toml  Phase 5b: shipped activity taxonomy and per-step rules
+      steps.py       Phase 5b: step classifier, token labels, step_work writes
+      schema_v3.sql  Phase 5b: step_work, work_activities, step_tokens
       SCHEMA.md      Phase 4: schema doc for agents
     tests/
       fixtures.py    builds synthetic transcript trees in a temp dir
-      test_ingest.py, test_report.py, test_serve.py, test_classify.py, test_query.py
-      sanity_real.py manual check on real logs, aggregates only
+      test_ingest.py, test_report.py, test_serve.py, test_classify.py, test_query.py, test_steps.py
+      sanity_real.py, sanity_steps.py manual checks on real logs, aggregates only
 ```
 The notification tool shares no code, no state, and no install step with `tracker/`. No hooks are added.
 
@@ -189,6 +192,282 @@ Review fixes (Phase 4):
 - `tracker query` always prints JSON (bytes as hex, nan and inf as null), validates the mode, `--var`, and panel id before the import, resolves panel ids against every dashboard name (slashes allowed), prints first-import progress on stderr, and turns a failed import or a missing database under `--no-import` into a JSON error.
 - "Loaded vs used" joins used to loaded per session and name, so used never exceeds loaded; uses of unlisted items are excluded there and still show in Skill uses and MCP calls.
 - `SCHEMA.md` states input excludes cache, the fan-out rule, subagent rows, `{filter}` dropping NULL projects, and the variable forms; two example tests assert real values.
+
+### Phase 5b: Step-level classification
+
+Status: Done and committed. This phase was approved with the user decisions listed under Decisions, and it comes before any UI phase; it is self-contained so the UI branch can merge later. Task ids CL-x.y are stable.
+
+
+#### Intent and why
+The tracker labels each turn (a human prompt up to the next one) with one of 9 rough work types. A turn mixes reading, editing, testing, and git, so one label per turn hides where time and tokens went. The user wants a finer, fixed taxonomy (5 groups, 20 activities) and the reasoning tokens the logs already carry. This phase labels each model response (a step), splits its tokens into four labels, and gives time and tokens per activity and group. Facts only, labeled with how they were derived (rule, proxy, estimate).
+
+#### Goals
+- Every step gets exactly one activity (a leaf); its group is derived from the id.
+- Per activity and per group: steps, agent time, and the four token labels Input, Output, Reasoning, Cached.
+- Sums are exact: labels add up to the message totals, and group time adds up to agent time.
+- Each number says how it was derived: `basis` rule, proxy, estimate, or none, plus a `coarse` flag for steps imported before the new facts existed.
+- Rules are user-editable TOML, re-runnable over old data, like work types today.
+
+#### Non-goals
+- Splitting one step across several activities (parallel calls get one activity by priority).
+- Reading message text to classify (questions, plans, intent). No text is stored or scanned except the fixed checks named below.
+- A per-step UI view, a stored turn-level table, or changes to `tracker report`.
+- Migrating or deleting the 9 work types: `turn_work` keeps working as legacy.
+
+#### Anti-goals (inherited from tracker/PLAN.md)
+- No ranking, scoring, "better" or "worse", no good/bad framing. Panels order by taxonomy id, by day, or by volume.
+- No network, no non-stdlib dependency, no writes to `~/.claude`, no deleted rows when transcripts vanish, no dollar amounts.
+- Never store prompt text, replies, tool output, file contents, or full Bash commands.
+
+#### Constraints
+- Python 3.11+ stdlib only. Schema changes additive (new tables, new columns, `PRAGMA user_version` 3), atomic and race-safe like the existing migrations.
+- Public repo: no personal paths, names, or internal service names; synthetic fixtures; real-data checks print aggregates only; no em dashes or en dashes anywhere; plain ASCII.
+- Tests are standalone scripts (`python3 -I tracker/tests/test_x.py`, ok or FAIL per case, exit 1 on failure), no sockets, no browser. Executed by Sonnet at medium effort, one reviewer per task.
+- Backward compatible: every existing panel id keeps working in `tracker query --panel` and `/api/panel` with the same columns; `/api/sql`, `tracker report`, and user `work_types.toml` / `dashboards.toml` files keep working.
+
+#### Decisions
+**Made by the user:** the taxonomy below with these exact names and definitions; the four token labels; the direction proposed in the four points below ("Yes please").
+
+**Calls made by me ([mine], each can be overruled):**
+- [mine] The unit is the step: one assistant message (one `messages` row) plus its tool calls. One activity per step; the group is the id before the dot.
+- [mine] Parallel tool calls: the step takes the activity of the earliest rule (file order) that any of its calls matches. Alternative not built: split time and tokens proportionally across calls.
+- [mine] Token labels (refined after the investigation, see Token labels): Output = output minus thinking; Reasoning = thinking; Input = context growth since the same agent's previous step; Cached = cache reads plus cache writes that re-store context already sent. This deviates from the user's wording (cache writes under Cached) only for writes of genuinely new content, which become Input. Confirmed by the user (decision 1).
+- [mine] Input is attributed to the previous step's activity (it ingests that step's tool results and output); the first step of a turn or of a subagent gives its Input to 1.1. Cached and Output stay with the step's own activity.
+- [mine] Step time: each agent-time gap belongs to the latest step whose first line is at or before the gap's end (same turn). The user's "gap to the next step" wording would give a step's thinking time to the previous step; this rule gives it to the step itself. Totals are identical.
+- [mine] New stored facts: `messages.thinking_tokens`, `tool_calls.bash_cmd` (first real command word plus a shipped allowlisted subcommand), and `context_items` rows of kind `listing` (listing attachment sizes, no content). Not stored: a Write create/update flag (a 96% accurate approximation from stored paths works for all history), an `asks_question` flag, an error kind.
+- [mine] New shipped `activities.toml` (not an evolved `work_types.toml`); `work_types.toml` and `turn_work` stay as they are, still maintained, so old panels and old user files keep working. The "Work types" dashboard becomes hidden.
+- [mine] Session-start overhead: an estimate only (listing chars / 4), labeled estimate everywhere.
+- [mine] `Agent` launches go to 2.3 and MCP calls default to 1.4 (users add per-server rules above it): defaults confirmed by the user (decision 4).
+**User decisions on the open questions (applied below):**
+1. Input tokens are context growth only; re-cached context counts as Cached (the plan default).
+2. Edits to documentation files that are not plans or specs (README, guides, other `.md`, `.mdx`, `.rst`, `.txt`) go to 5.4 Progress & Summary Reporting. This CHANGES the earlier default of 2.2. Plan, spec, ADR, design, roadmap, RFC, and todo-style files stay 2.2. Both path lists live in `activities.toml` (rules 3 and 6) and are tested on both sides of the boundary.
+3. A text-only step in the middle of a turn is 2.1 Architecture & Trade-off Analysis; the last step of a turn (of its chain) is 5.4.
+4. Defaults for the rest: `Agent` launches 2.3; 4.4 reaches only the step right after an error; all MCP calls 1.4.
+
+#### Taxonomy
+| Id | Activity | Definition | Basis |
+|---|---|---|---|
+| 1 | Discovery & Context | Gathering requirements, mapping the repository, ingesting reference material. | group |
+| 1.1 | Prompt & Instruction Ingestion | reading the initial user prompt, rules files (e.g. CLAUDE.md), system instructions. | proxy (Input of first steps), rule (Read of rules files) |
+| 1.2 | Codebase Searching | file trees, grep, find, symbol/AST searches and reading their results. | rule |
+| 1.3 | Source File Reading | reading existing application files, configs, schemas to understand current behavior. | rule |
+| 1.4 | External & Doc Lookup | fetching and reading API documentation, web search results, external specs. | rule |
+| 1.5 | Requirement Clarification | asking the user questions to resolve ambiguities before planning or coding. | rule |
+| 2 | Planning & Design | Architecting the solution, breaking down tasks, documenting the approach. | group |
+| 2.1 | Architecture & Trade-off Analysis | evaluating libraries, data models, system design options. | proxy |
+| 2.2 | Plan & Spec Writing | drafting or updating implementation plans (plan.md), ADRs, task checklists. | rule |
+| 2.3 | Task Decomposition | breaking a broad feature or bug fix into ordered sub-tasks. | rule |
+| 3 | Coding & Implementation | Writing production code, refactoring, managing dependencies. | group |
+| 3.1 | New Code Creation | brand-new source files, modules, classes, boilerplate. | rule |
+| 3.2 | Code Editing & Refactoring | targeted diffs, modifying existing functions, restructuring files. | rule |
+| 3.3 | Config & Schema Authoring | environment configs, Dockerfiles, migrations, build scripts. | rule |
+| 3.4 | Dependency Management | installing, updating, resolving packages (npm install, uv add, cargo add). | rule |
+| 4 | Testing & Verification | Validating correctness, running quality checks, diagnosing failures. | group |
+| 4.1 | Test Strategy & Case Design | identifying edge cases, mocks, coverage scenarios before writing tests. | proxy |
+| 4.2 | Test Writing | unit, integration, end-to-end tests and fixtures. | rule |
+| 4.3 | Test & Build Execution | running test suites, compilers, linters, type-checkers and reading output. | rule |
+| 4.4 | Root-Cause Debugging | analyzing stack traces, error logs, diffs to isolate and fix failures. | proxy |
+| 5 | Operations & Meta | Version control, environment maintenance, tool overhead, user reporting. | group |
+| 5.1 | Tool & Skill Discovery | loading MCP server schemas, CLI tool definitions, agent skill manifests. | rule, estimate (session start) |
+| 5.2 | Version Control (Git) | status/diffs, staging, commit messages, branches. | rule |
+| 5.3 | Environment & Shell Ops | general shell commands, file moves/deletes, local server checks. | rule |
+| 5.4 | Progress & Summary Reporting | status updates during long loops and final walkthroughs. | proxy (text-only steps), rule (report tools, docs edits) |
+| unclassified | Unclassified | a step with tool calls that no rule matches. | none |
+
+Token labels on every activity: **Input** (fresh prompt, file, or tool output tokens ingested during the activity), **Output** (new tokens generated for tool calls, code, plans, or replies), **Reasoning** (internal thinking tokens), **Cached** (reused prompt/context tokens read from or written to provider memory).
+
+##### Rule table (shipped `activities.toml`, first match wins, order = priority for parallel calls)
+"Edit tools" = Edit, Write, NotebookEdit. `bash` globs match `bash_cmd` (or `bash_head` for old rows). Globs as in `work_types.toml`: case-insensitive, a glob without `/` matches the file or tool name only.
+| # | Activity | Condition on one call |
+|---|---|---|
+| 1 | 1.5 | tools AskUserQuestion |
+| 2 | 2.2 | tools ExitPlanMode, EnterPlanMode |
+| 3 | 2.2 | Edit tools, plan-like paths (decision 2): `*plan*.md`, `*spec*.md`, `*adr*.md`, `*/adr/*`, `*/decisions/*`, `*design*.md`, `*roadmap*.md`, `*todo*.md`, `*todo*.txt`, `*rfc*.md` |
+| 4 | 4.2 | Edit tools, paths `*/tests/*`, `*/test/*`, `*/__tests__/*`, `test_*`, `*_test.*`, `*.test.*`, `*.spec.*`, `conftest.py`, `fixtures*` |
+| 5 | 3.3 | Edit tools, paths `dockerfile*`, `*compose*.y*ml`, `*.toml`, `*.yaml`, `*.yml`, `*.json`, `*.ini`, `*.cfg`, `*.conf`, `.env*`, `makefile`, `*.mk`, `*/migrations/*`, `*.sql`, `*.tf`, `*.plist`, `.gitignore` |
+| 6 | 5.4 | Edit tools, other documentation paths (decision 2): `*.md`, `*.mdx`, `*.rst`, `*.txt` |
+| 7 | 3.1 | tools Write, write create |
+| 8 | 3.2 | Edit tools |
+| 9 | 3.4 | bash `npm install`, `npm i`, `npm ci`, `npm add`, `npm remove`, `npm uninstall`, `npm update`, same for yarn and pnpm, `uv add`, `uv remove`, `uv sync`, `uv lock`, `uv pip`, `pip* install`, `pip* uninstall`, `poetry add`, `poetry remove`, `poetry install`, `poetry update`, `poetry lock`, `cargo add`, `cargo remove`, `cargo update`, `go get`, `go mod`, `brew install`, `brew upgrade`, `brew uninstall`, `python* -m pip` |
+| 10 | 4.3 | bash `pytest`, `npm test`, `npm run`, yarn and pnpm `test` and `run`, `npx tsc`, `npx jest`, `npx vitest`, `npx eslint`, `npx prettier`, `npx playwright`, `npx mocha`, `node --test`, `cargo build`, `cargo test`, `cargo check`, `cargo clippy`, `go build`, `go test`, `go vet`, `make`, `make *`, `tsc`, `mypy`, `ruff`, `eslint`, `jest`, `vitest`, `swift build`, `swift test`, `xcodebuild`, `python* -m pytest`, `python* -m unittest`, `python* -m mypy`, `python* -m ruff` |
+| 11 | 5.2 | bash `git`, `git *`, `gh`, `gh *` |
+| 12 | 1.2 | tools Grep, Glob, LS, LSP |
+| 13 | 1.2 | bash `grep`, `rg`, `find`, `fd`, `ls`, `tree`, `ag`, `ack`, `wc` |
+| 14 | 1.1 | tools Read, paths `CLAUDE.md`, `AGENTS.md`, `SKILL.md` |
+| 15 | 1.3 | tools Read, NotebookRead |
+| 16 | 1.3 | bash `cat`, `head`, `tail`, `less`, `sed`, `awk`, `jq`, `diff` |
+| 17 | 1.4 | tools WebFetch, WebSearch, ReadMcpResourceTool, `mcp__*` |
+| 18 | 5.1 | tools Skill, ToolSearch, ListMcpResourcesTool, ListAgents |
+| 19 | 2.3 | tools TodoWrite, TaskCreate, TaskUpdate, TaskList, TaskGet, Agent, Task, Workflow |
+| 20 | 5.4 | tools SendMessage, SubagentHandback, ReportFindings, StructuredOutput |
+| 21 | 5.3 | tools Bash, Monitor, TaskStop, TaskOutput, BashOutput, KillShell, `Cron*` |
+
+Write create or update [mine]: a Write call is `update` when the same `file_path` appears in an earlier call of the same session (Read without error, Edit, Write, NotebookEdit), else `create`. Measured agreement with the log's own flag: 1,111 of 1,159 (95.9%).
+
+##### Proxies (fixed in code, applied after the rules, in this order)
+- **4.4** (only the one step right after an error, decision 4) A step whose previous step in the same agent chain and turn had a failed Bash call (`is_error = 1`) whose own rule activity is not 1.2 or 1.3 (searches and reads exit non-zero on "no match"), when this step's rule activity is 1.2, 1.3, 3.1, 3.2, 4.3, or 5.3, or it is text-only and not the chain's last step in the turn. One step only.
+- **4.1** A step whose rule activity is 1.3 with every Read path matching a `paths` glob of a rule whose activity is 4.2, when a later step of the same chain and turn has activity 4.2.
+- **2.1 and 5.4** A text-only step (no tool calls), decision 3: 5.4 when it is the last step of its chain in the turn (the reply or final report), else 2.1 (reasoning in the middle of a turn). A discussion turn of one text-only reply is therefore 5.4.
+- **1.1** Not a step activity by itself: it receives the Input of first steps and in-turn agent time that no step owns (see below).
+- **unclassified** A step with tool calls that no rule matched (basis `none`).
+Not attempted: 2.1 for the last step of a turn, 4.1 without a test read, 1.5 from reply text, debugging episodes longer than one step, test failures hidden by pipes (`pytest | tail` exits 0), mapping `Agent` by subagent type.
+
+#### Token labels and attribution
+Per step `k`, from its `messages` row: `in`, `out`, `cr` (cache read), `cw` (cache write), `think` (NULL when not captured). Chain = (session, agent_id or main). `P_k = in + cr + cw` (the whole prompt); `fresh_k = in + cw`.
+- Reasoning = `min(think, out)`; NULL when `think` is NULL.
+- Output = `out - COALESCE(Reasoning, 0)`.
+- Input = `fresh_k` when the step starts its chain (no earlier step in the chain); otherwise `min(fresh_k, max(0, P_k - P_{k-1}))`, the context growth since the chain's previous step.
+- Cached = `cr + fresh_k - Input`: replayed context, both read from cache and re-written after an expiry or a model switch.
+- Input + Output + Reasoning + Cached = `in + out + cr + cw` for every step, exactly.
+
+Attribution:
+- Output, Reasoning, Cached, and time go to the step's own activity (the step that sent the request pays the replay).
+- Input goes to `input_activity`: `1.1` (basis proxy) when the step starts its chain or is the first step of its chain in a new turn; otherwise the previous step's activity in the same chain (basis copied from it). Parallel results all belong to the one previous step, so there is nothing to split. Error results are results like any other.
+- Session start: on the session's first main-chain step, `est_tools = min(Input, listing_chars // 4)` goes to 5.1 (basis estimate) and the rest of the Input to 1.1. `listing_chars` = sum of `context_items.chars` of kind `listing` with `ts` at or before the step.
+- Edge cases: subagents are their own chains, so interleaved parallel subagents never cross-attribute; the parent step after an `Agent` call gets the report as Input attributed to the `Agent` step (2.3). Compaction shrinks the context, growth is negative, Input is 0 and the step's cache write counts as Cached (25 compactions in the corpus). Interrupted turns: the next step is a new turn, so the growth goes to 1.1. Steps before a session's first prompt form one pseudo-turn. Steps order by `(ts, message_id)` within a chain.
+- What cannot be known: the system prompt and built-in tool schemas are not in transcripts and mostly arrive from a cross-session cache (Cached of the first step); whether a listing was served from cache or written; how much of a growth is the prompt vs. reminders. Hence "estimate".
+
+Time: the gaps that make up today's `agent_s` (gap <= idle, after the first prompt, not ending at a prompt). Each gap belongs to the latest step (any chain) of the same turn whose `ts` is at or before the gap's end; a gap with no such step goes to 1.1 (basis proxy). Sum over activities = `agent_s`.
+
+##### Worked example (fixture session `sessW`, idle 300; also the test data)
+Lines (seconds after T0): 0 skill_listing attachment with exactly 4,000 JSON chars; 10 human prompt; 12 attachment; 20 step A `Read src/a.py`; 30 result; 40 step B `Bash "cd /work/w && pytest -q"`; 100 result, is_error; 110 step C `Edit src/a.py`; 115 result; 125 step D text-only; 800 human prompt; 810 step E text-only.
+| Step | in | cr | cw | out | think | Activity | Input | to | Output | Reasoning | Cached | Time |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| A | 3 | 10,000 | 5,000 | 200 | 80 | 1.3 rule | 5,003 | 1.1: 4,003, 5.1: 1,000 | 120 | 80 | 10,000 | 18 |
+| B | 2 | 15,003 | 900 | 60 | 0 | 4.3 rule | 902 | 1.3 | 60 | 0 | 15,003 | 70 |
+| C | 2 | 15,905 | 2,500 | 300 | 120 | 4.4 proxy | 2,502 | 4.3 | 180 | 120 | 15,905 | 15 |
+| D | 1 | 18,407 | 400 | 90 | 30 | 5.4 proxy | 401 | 4.4 | 60 | 30 | 18,407 | 10 |
+| E | 2 | 0 | 19,000 | 40 | 0 | 5.4 proxy | 194 | 1.1 | 40 | 0 | 18,808 | 10 |
+D and E are the last text-only step of their turns, so both are 5.4 (decision 3; with the earlier default E would have been 2.1). E follows a 675 s pause: the cache expired, growth is 19,002 - 18,808 = 194, so 18,808 re-written tokens are Cached. Time: gap 10 to 12 (2 s) has no step and goes to 1.1.
+Per activity: 1.1 Input 4,197, time 2. 5.1 Input 1,000 (estimate). 1.3 Input 902, Output 120, Reasoning 80, Cached 10,000, time 18. 4.3 Input 2,502, Output 60, Cached 15,003, time 70. 4.4 Input 401, Output 180, Reasoning 120, Cached 15,905, time 15. 5.4 Output 100, Reasoning 30, Cached 37,215, time 20.
+Per group: 1: time 20, Input 5,099, Output 120, Reasoning 80, Cached 10,000. 4: time 85, Input 2,903, Output 240, Reasoning 120, Cached 30,908. 5: time 20, Input 1,000, Output 100, Reasoning 30, Cached 37,215.
+Checks: Input 9,002 + Cached 78,123 = 87,125 = in 10 + cr 59,315 + cw 27,800. Output 460 + Reasoning 230 = out 690. Time 125 = `agent_s`. At idle 30 the 60 s gap drops: 4.3 time 10, total 65. Basis: rule 2 steps (88 s), proxy 3 steps (37 s incl. the 2 s gap). The 2.1 proxy is covered by a separate unit test (a text-only step before a tool step).
+
+#### Data model changes (schema_v3, `user_version` 3)
+- `messages.thinking_tokens INTEGER`: `usage.output_tokens_details.thinking_tokens`; NULL when absent or imported before v3. Dedupe on conflict: `COALESCE(MAX(thinking_tokens, excluded.thinking_tokens), thinking_tokens, excluded.thinking_tokens)` (SQLite's two-argument MAX returns NULL if either side is NULL).
+- `tool_calls.bash_cmd TEXT`: split the command on `&&`, `||`, `;`, `|`, newline; skip segments whose first word is `cd`, `pushd`, `popd`, `export`, `source`, `.`, `set`, `unset`, `true`; in the first remaining segment take the word the way `bash_head` does (skip `NAME=value`, `sudo`, `env`; basename), then append the next word only if it is in `ingest.SUBCOMMANDS[head]` (for git, skip `-C x`, `-c x`, and lone flags first; for python and python3, `-m <module>` with module in pytest, unittest, pip, venv, mypy, ruff gives three words). If every segment is skipped, `bash_cmd = bash_head`. `SUBCOMMANDS` (shipped in code): git (status diff add commit log show branch checkout switch push pull fetch merge rebase stash reset restore rm mv tag worktree remote clone init blame cherry-pick revert), gh (pr issue run api repo release auth), npm yarn pnpm (install i ci add remove uninstall update test run exec), npx (tsc jest vitest eslint prettier playwright mocha), uv (add remove sync lock pip run venv tool init), pip pip3 (install uninstall), poetry (add remove install update lock run), cargo (add remove update build test check clippy fmt run install), go (get mod build test vet run install fmt), make (test build lint check all clean install), brew (install upgrade uninstall), docker (build run compose ps exec logs), swift (build test run), node (--test).
+- `context_items` rows of kind `listing` (no schema change): one per `skill_listing`, `deferred_tools_delta`, `mcp_instructions_delta`, `agent_listing_delta` attachment; `name` = attachment type, `sha1` and `chars` of `json.dumps(attachment, sort_keys=True)`. The unique index dedupes forked copies.
+- `step_work(message_id PK, session_id, agent_id, ts, turn_start, activity, basis, coarse, input_activity, input_basis, label_input, label_output, label_reasoning, label_cached, est_tools, rules_hash, wm)`. `basis` in rule, proxy, none; `input_basis` in rule, proxy, none; `coarse` = 1 when a Bash call has `bash_cmd IS NULL AND bash_head IS NOT NULL` (imported before v3). Index `step_work_turn ON step_work(session_id, turn_start, ts)`.
+- `work_activities(id PK, name, grp, grp_name)`: rewritten from the rules file in every classify transaction, plus the `unclassified` row (grp `unclassified`).
+- View `step_tokens(session_id, ts, activity, basis, label_input, label_output, label_reasoning, label_cached)`: per step one row with its own labels and `label_input = 0`, one row `(input_activity, input_basis, label_input - est_tools)`, and one row `('5.1', 'estimate', est_tools)` when `est_tools > 0`.
+- Migration [mine]: `ingest.connect` keeps the v0/v1 to v2 step, then for `v < 3`: `BEGIN IMMEDIATE`, re-read `user_version`, and if still below 3 add each missing column (checked with `PRAGMA table_info`, since `ADD COLUMN` has no `IF NOT EXISTS`), run each statement of `schema_v3.sql` (all `IF NOT EXISTS`, split on `;` at line end, never `executescript`, which commits first), set `user_version = 3`, `COMMIT`; roll back on any error. Columns are appended last, so positional INSERTs in `ingest.py` gain the new value at the end.
+
+#### Backfill and retention
+- New facts exist only for lines read after the upgrade. `tracker import --full` re-reads every surviving transcript (about the last 30 days) and fills `thinking_tokens`, `bash_cmd`, and listing rows for them. Transcripts already pruned keep NULLs forever.
+- Older steps still classify: Bash rules fall back to `bash_head` (mostly `cd`, so most old Bash steps land in 5.3), `coarse = 1`, Reasoning is NULL (Output holds all output), and the session-start estimate is 0 (all first-step Input to 1.1). The coverage panel shows these counts.
+- `tracker import` prints one line when surviving transcripts would gain from it: "N transcripts were read before reasoning tokens and Bash subcommands were captured; run `tracker import --full` once" (count of distinct `files.path` with `missing = 0` that have a coarse Bash call).
+- `step_work` is derived: recomputed per session when its watermark (MAX `files.imported_at`) or the rules hash (rules plus `steps.VERSION`) changes, like `turn_work`.
+
+#### Classifier algorithm (`src/steps.py`, new)
+Per session, in one transaction per `classify` call:
+1. Prompts: sorted `activity.ts` of kind `prompt`. Steps: `messages` rows ordered `(ts, message_id)`; chain = `agent_id` or main; `turn_start` = latest prompt ts at or before the step (NULL before the first prompt).
+2. Calls per step from `tool_calls` (name, file_path, bash_cmd, bash_head, skill, is_error), plus the derived `write` value for Write calls.
+3. Rule activity per call (first matching rule); step activity = the activity of the lowest rule index matched by any call; no match with calls gives `unclassified`.
+4. Proxies in the order 4.4, 4.1, then 2.1 / 5.4 for steps still without an activity.
+5. Labels and `input_activity` per chain in order; `est_tools` on the first main-chain step.
+6. `DELETE FROM step_work WHERE session_id = ?`, insert the rows; rewrite `work_activities`.
+API like `classify.py`: `load_rules(path=None)`, `rules_hash(cfg)`, `stale_sessions(conn, rhash)` (sessions with messages and no rows, another hash, or another watermark), `classify(conn, cfg, sessions=None)` returning the step count. Reuse `classify.hit` and `classify.RulesError`. `tracker.py` runs it after `classify.classify` in `import`, `report`, `serve`, `query`, and `classify` (which prints "classified N turns, M steps"), in its own try block so a bad file of one kind does not block the other; the message starts "activities:" and says the import was saved.
+
+#### Rules file format and override
+`src/activities.toml`; a user file (env `TRACKER_ACTIVITIES`, default `~/.claude/tracker/activities.toml`) replaces it entirely, like `work_types.toml`.
+```toml
+[groups]
+"1" = "Discovery & Context"
+[activities]
+"1.1" = "Prompt & Instruction Ingestion"
+[[rules]]
+activity = "1.5"
+tools = ["AskUserQuestion"]
+```
+- Rule keys: `activity` (required, an id in `[activities]`), `tools`, `paths`, `bash`, `skills` (non-empty lists of text globs), `write` (subset of create, update). All listed keys must match the same call. At least one condition.
+- Activity ids match `[0-9]+\.[0-9]+`; the part before the dot must be in `[groups]`. The file must define 1.1, 2.1, 4.1, 4.4, 5.1, and 5.4 (used by proxies).
+- Errors name the rule, for example `activity rule 7 (3.1): unknown key "extension" (allowed: ...)`. A bad file stops classification with that message after the import is saved, and existing `step_work` rows stay.
+- The old `~/.claude/tracker/work_types.toml` is untouched and still drives the legacy `turn_work`; no warning, no migration.
+
+#### Panels and SCHEMA.md changes
+`queries.STEPS` and a `{steps}` placeholder in `serve.expand` (CTE `fm`: filtered sessions that used `:model`; CTE `st(session_id, activity, basis, agent_s)`: one row per counted gap):
+```sql
+fm AS (SELECT session_id FROM f WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model))),
+sg AS (SELECT session_id, ts, kind, ts - LAG(ts) OVER w AS gap, MAX(CASE WHEN kind = 'prompt' THEN ts END) OVER w AS turn_start
+  FROM activity WHERE session_id IN (SELECT session_id FROM fm)
+  WINDOW w AS (PARTITION BY session_id ORDER BY ts, rowid ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)),
+so AS (SELECT session_id, gap, (SELECT sw.message_id FROM step_work sw WHERE sw.session_id = sg.session_id AND sw.turn_start = sg.turn_start
+    AND sw.ts <= sg.ts ORDER BY sw.ts DESC, sw.message_id DESC LIMIT 1) AS owner
+  FROM sg WHERE turn_start IS NOT NULL AND kind != 'prompt' AND gap <= :idle),
+st AS (SELECT so.session_id, COALESCE(w.activity, '1.1') AS activity, COALESCE(w.basis, 'proxy') AS basis, so.gap AS agent_s
+  FROM so LEFT JOIN step_work w ON w.message_id = so.owner)
+```
+New dashboard "Activities" (`page = "Work"`), all panels on `{steps}` (so they use project, period, and model), ordered by id, never by size:
+- `Share by group` (share, half): grp_name, agent_s, tokens (all four labels), steps; `pct = ["agent_s", "tokens"]`.
+- `Agent time per day by group` (stacked, half, long form): day_local (session start day), series = grp_name, value = agent_s.
+- `Time and tokens by activity` (share, full): grp_name, activity (`id name`), steps, agent_s, label_input, label_output, label_reasoning, label_cached; `pct = ["agent_s"]`; help "Input is new context since the step before; Cached is replayed context; Reasoning is part of output."
+- `Reasoning by group` (table, half): grp_name, label_reasoning, label_output, reasoning_share (reasoning / (reasoning + output)), steps_reasoning_unknown.
+- `How steps were labeled` (table, half): basis (rule, proxy, estimate, none), steps, coarse_steps, agent_s, tokens. Help "Proxy and estimate rows are inferred, not observed."
+- `Session start overhead (estimate)` (table, half): sessions, sessions_with_listing_sizes, first_step_input, est_rules_and_prompt (1.1), est_tool_and_skill_listings (5.1). Help "Estimate: listing characters / 4."
+"Work types" dashboard: `hidden = true`; its panel ids and columns are unchanged.
+SCHEMA.md (stays under 80 lines; still five examples): add `thinking_tokens` (part of output_tokens), `bash_cmd`, `step_work`, `work_activities`, `step_tokens`, the token-label rules in two lines, the `{steps}` placeholder, and fan-out warnings ("`step_tokens` has up to three rows per step: sum it alone, never join `tool_calls` before summing; `label_*` columns are not the raw `input_tokens` / `output_tokens`"); mark `turn_work` as legacy. Replace the "Work types" example with "Tokens by activity group" over `step_tokens` joined to `work_activities`. README "What is stored": add thinking token counts, the allowlisted Bash subcommand, and listing sizes.
+
+#### UI plan follow-ups (this branch has no UI phase; apply these to the UI phase text when the UI branch is merged)
+1. Order: Phase 5b (CL) runs after UI-1.7 and its commit, before UI-2.
+2. Overview: the `Work types` share becomes `Work by group` (grp_name, agent_s, tokens). Active time is dropped from it: it includes the user's own time, which no step owns. UI-2.1 check: group agent sums equal `Totals.agent_s`, group token sums equal `Totals.tokens`.
+3. Work page: dashboards "Activities" and "Subagents". CL-3 ships the Activities panels with their final kinds and widths. UI-2.3 shrinks to `page = "Work"` on Subagents, the reorder, and the checkpoint; the `active_s` column and the two new Work types panels are dropped.
+4. Labels: the label rule maps `label_input`, `label_output`, `label_reasoning`, `label_cached` to Input, Output, Reasoning, Cached, with `TERMS` definitions (the user's wording plus "Input is new context since the step before"). Overview's details line shows "output (incl. reasoning)" so the two Outputs are not confused. Add `TERMS` entries for proxy and estimate.
+5. Compare: the `Work types` panel becomes `Work groups` (grp_name, agent_s, tokens, with `:setup`). UI-4.1 check unchanged otherwise.
+6. Sessions list: the "work types" column becomes "groups" (distinct group names with agent time, in id order). Drawer `Turns`: "work type" becomes "main group" (the group with the most agent time in the turn, ties to the lower id, blank at 0). New drawer panel `Activities` (share: activity, agent_s, tokens) on `:session` and `:idle`. UI-3.4 checks: its agent sum equals the session's agent_s.
+7. Non-goal "New data: no change to DB tables" stays true for Phase 6; the new data comes from Phase 5b.
+
+#### Verified facts and risks (real logs, structure only: 389 sessions, 42,595 steps)
+- (a) Write: `toolUseResult.type` is `create` (1,051) or `update` (108) on 1,159 dict results of 1,275 Write calls (116 results have no dict, mostly errors). The path approximation agrees 95.9%, so no new column.
+- (b) Bash: 21,921 calls. 97% contain `&&`, `;`, `|`, or a newline, and the first word is `cd` in 52%, so today's `bash_head` mostly says `cd`. After skipping `cd`-like segments, the commonest effective heads are python3, sed, grep, cat, ls (reading and searching happen through Bash). Allowlisted verbs: git status 268, npm run 236, git add 199, npx vitest 179, git diff 132, git fetch 127, node --test 84, npm ci 27, npm install 1; uv, cargo, pip installs 0.
+- (c) Builtin tools: Bash 21,921, Read 14,773, Write 1,275, Agent 968, SubagentHandback 939, Edit 893, ToolSearch 501, SendMessage 452, Monitor 373, WebFetch 291, Skill 136, AskUserQuestion 93, ReadMcpResourceTool 93, TaskStop 64, lowercase bash 52, ListMcpResourcesTool 30, ListAgents 28. MCP: 4,565 calls over 101 tool names. Never seen here: Grep, Glob, LS, TodoWrite, TaskCreate, ExitPlanMode, EnterPlanMode, WebSearch, NotebookEdit (rules ship for them anyway). Plan mode, todos, and web search are therefore unobserved in this corpus.
+- (d) `thinking_tokens` is on 83,325 of 83,378 assistant lines (all sessions). Per step it is never above and never equal to `output_tokens`; it is 0 on 37% of steps; it sums to 37.1% of output. So Reasoning is a subset of output. 38 steps have a thinking block with 0 thinking tokens.
+- (e) Steps: 55% are subagent steps. Tool calls per step: none 10.6%, one 78.6%, two 7.7%, three or more 3.2%; parallel steps are 52% one tool name. Results 47,591, errors 2.7%. First main step of a turn: 41% text-only, else mostly Bash. Last main step of a turn: 98.7% text-only. Compactions: 25. Text-only main steps ending in "?": 21% (882 of 4,242), mostly offers like "want me to proceed", so `asks_question` is not worth storing.
+- (f) Gap to the next step in the same chain and turn: p50 10.4 s, p90 47.7 s, p99 363 s; 1.3% over 300 s (0.6% on the merged session timeline), dropped from agent time as today.
+- (g) Bash `is_error` is set on non-zero exit (524 of 712 Bash errors start "Exit code"; 74 tool validation errors, 18 user declined, 96 other). 44% of failed Bash calls are searches or reads, and only 2 were recognisable runners, because runs are piped (`| tail`). The 4.4 trigger excludes searches and reads; 1.8% of steps follow a failed Bash. Precision cannot be measured without labels; the user eyeballs it (CL-3.5).
+- Tokens: input 94.7K, output 36.9M, cache read 6.51B, cache write 328M. Fresh `input_tokens` is 0.03% of input plus cache write. Only 37% of `input + cache_write` is context growth; the rest re-stores context after cache expiry (steps after a pause over 300 s hold 32.5% of it). This is why Input uses growth, not raw cache writes.
+- Session start: 94% of first steps read from cache (system prompt and tools from other sessions); median first prompt 22.7K tokens; median listing plus instruction attachments about 2.3K tokens. The overhead estimate covers only the listings.
+- Risks: docs edits (861) outnumber code edits (691), so the docs mapping (decision 2) moves a lot; MCP calls go to 1.4 though some servers are browsers or ticket tools; a cache hit across chains makes growth exceed fresh input (3.5% of steps, clamped); the `{steps}` correlated subquery speed is unmeasured (CL-3.4 measures it); old steps stay coarse forever.
+
+#### Plan and tracker
+Run commands from the repo root. "Tests pass" = `test_ingest`, `test_report`, `test_classify`, `test_query`, `test_steps` (new), and `test_ui` once the UI phase is merged. `test_serve.py` and `sanity_dashboard.py` need local sockets and run on the user's machine. Before every commit, check the staged files (no DB, logs, or real data).
+
+##### CL-1: capture (schema v3, ingest)
+Skipped on purpose: a Write flag column, error kinds, prompt lengths, python test-script detection, npm script names.
+- [x] CL-1.1 `schema_v3.sql` and the v3 step in `ingest.connect` (see Data model). Check, in `test_classify.py` (updated from 2 to 3): a v1 and a v2 database upgrade in place with rows kept and the new columns NULL; a v2 database that already has `messages.thinking_tokens` (half-done) upgrades; 8 threads over 8 rounds on fresh, v1, and v2 databases all end at version 3 with `step_work`, `turn_work`, and `messages` present.
+- [x] CL-1.2 `ingest.py`: `thinking_tokens` (28th value, the COALESCE-MAX conflict rule), `bash_cmd` with `SUBCOMMANDS`, listing rows. `fixtures.usage()` gains `think=None` (adds `output_tokens_details` when set). Check, in `test_ingest.py`: a streamed response whose lines carry 0 and 40 thinking tokens stores 40, one with the field on no line stores NULL; a `bash_cmd` case table: `cd /x && git status` gives `git status`, `git -C /x diff` gives `git diff`, `git frobnicate` gives `git`, `npm run build` gives `npm run`, `FOO=1 pytest -q` gives `pytest`, `python3 -m pytest -q` gives `python3 -m pytest`, `cd a; ./run.sh x` gives `run.sh`, `cd a` gives `cd`, `ls | grep x` gives `ls`, `git commit -m "FIXTURE-SECRET-TEXT"` gives `git commit`; listing rows have chars and no content; `FIXTURE-SECRET-TEXT` is absent from `iterdump()`; existing cases pass.
+- [x] CL-1.3 The `--full` hint in `tracker.py import`. Check: in `test_steps.py`, after an import whose `bash_cmd` values were set back to NULL the hint prints with the file count; after `import --full` it does not.
+- [x] CL-1.4 Phase review and commit (code, tests, this tracker).
+
+##### CL-2: classifier
+Skipped on purpose: proportional splits, subagent-type mapping, debugging episodes, text checks.
+- [x] CL-2.1 `activities.toml` (taxonomy names exactly as above, the rule table in order, header comments like `work_types.toml`) and `steps.load_rules`. Check, in `test_steps.py`: the shipped file loads; a user file replaces it; errors name the rule for an unknown key, an unknown activity id, no conditions, `write = ["new"]`, a missing proxy id (2.1), a group not in `[groups]`, and an unparsable file.
+- [x] CL-2.2 Call and step matching, priority, Write approximation. Check, in `test_steps.py`, a table of synthetic calls to expected activities covering every rule row at least once, plus: Read plus Edit in one step gives 3.2; Read plus AskUserQuestion gives 1.5; Write to a path read earlier gives 3.2, to a new path 3.1; Bash with `bash_cmd` NULL and `bash_head` `git` gives 5.2 with `coarse = 1`, with `bash_head` `cd` gives 5.3; an unknown tool gives `unclassified` with basis none; `Read CLAUDE.md` gives 1.1.
+- [x] CL-2.3 Proxies, labels, attribution, estimate (pure functions over step lists). Check, in `test_steps.py`: the worked example's per-step table, exactly; a subagent chain's first step sends Input to 1.1 and two interleaved subagent chains do not cross-attribute; a shrinking prompt gives Input 0; `think` NULL gives Reasoning NULL and Output = output; a failed `grep` does not trigger 4.4; a test Read followed by a test Edit in the same turn gives 4.1; a text-only step before a tool step gives 2.1, the last text-only step of any turn gives 5.4 (decision 3); the docs boundary of decision 2 (plan-like files 2.2, other docs 5.4) on both sides.
+- [x] CL-2.4 DB writes, `stale_sessions`, `work_activities`, wiring in `tracker.py` and `cli_query` import path. Check, in `test_steps.py` via subprocess: import fills `step_work` for every message; `classify` re-runs with identical rows and prints "classified N turns, M steps"; a changed user rules file reclassifies old steps; a bad file exits 1 naming the rule, says the import was saved, and leaves rows alone; a crash between ingest and classify catches up on the next import; `test_classify.py` passes unchanged except the version numbers.
+- [x] CL-2.5 Phase review and commit.
+
+##### CL-3: panels, docs, real data
+Skipped on purpose: new chart kinds, a per-step table, caching, tuning the `{steps}` SQL unasked.
+- [x] CL-3.1 `queries.STEPS` and `{steps}` in `serve.expand`. Check, in `test_steps.py` on the `sessW` fixture DB: `st` sums per activity equal the worked example at idle 300 and at idle 30; the total equals `{sessions}` `agent_s` for every fixture session.
+- [x] CL-3.2 The Activities dashboard and `hidden = true` on Work types; update the dashboard name list and counts in `test_serve.py` (9 to 10, 10 to 11). Check, in `test_ui.py` and `test_steps.py`: no config errors; every panel uses every variable its dashboard shows except idle; on the fixture DB at defaults and at `model=demo-model-a`, activity token sums equal `Overview/Totals` input plus output plus cache read plus cache write, activity and group agent sums equal `Totals.agent_s`, the stacked per-day sums equal the share totals; the worked example's group rows and overhead row match by hand; `Work types/Time and tokens per work type` returns the same rows as before; `tracker query --list` lists old and new ids.
+- [x] CL-3.3 SCHEMA.md, README "What is stored", the `dashboards.toml` header comment for `{steps}`. Check: `test_query.py` passes (five examples run, under 80 lines); no em dashes or en dashes under `tracker/`; a grep of `tracker/` for the macOS home prefix finds nothing.
+- [x] CL-3.4 `tests/sanity_steps.py`: imports real transcripts into a temp DB (with `--full` semantics) and prints only: steps, share by basis (steps, agent time, tokens), coarse share, reasoning-known share, unclassified share, steps and shares per activity id, classify seconds, seconds per Activities panel. Pass: label sums equal message totals exactly; `st` total equals summed `agent_s` at idle 300; no panel errors. Record the numbers here (no names). Report, do not fix, an unclassified share over 2% or a panel over 10 s.
+  - Result (real logs, 42,661 steps, classify 2.2 s): basis (steps): rule 88.8%, proxy 11.2%, none 0.0% (5 unclassified); coarse 0.0%; reasoning known 99.9%. Label sums equal message totals exactly (Input + Cached = 6,844,877,712; Output + Reasoning = 37,060,685). Time at idle 300: 695,504 s (equals `agent_s` exactly; rule 70.1%, proxy 29.9%, none 0.0%). Tokens by basis: rule 86.4%, proxy 13.5%, estimate 0.0% (2,881,147 in 374 sessions), none 0.0%. PASS.
+- [x] CL-3.5 Human checkpoint. Run `python3 tracker/src/tracker.py import --full`, then `serve` (Work page) or `tracker query --panel "Activities/Time and tokens by activity"`. Look at: the group shares look plausible for your recent work; the How steps were labeled table; the overhead estimate. Eyeball proxies: `tracker query --sql "SELECT session_id, datetime(ts, 'unixepoch', 'localtime') AS at, activity FROM step_work WHERE activity IN ('4.4', '2.1', '4.1') ORDER BY random() LIMIT 15"`, then open each session (`claude --resume <id>` or its transcript) at that time and note how many look right per proxy. Revisit decisions 2 to 4 if a mapping looks wrong. Then the phase review and a commit.
+
+##### Choices made in CL-1 and CL-2
+- Files: `src/schema_v3.sql`, `src/activities.toml`, `src/steps.py` (rules, matching, proxies, labels, DB writes, `step_time`), `tests/test_steps.py`, `tests/sanity_steps.py` (the real-data check, scheduled as CL-3.4 but built with CL-2 so its numbers could be recorded). `ingest.py` gained `bash_cmd`, `SUBCOMMANDS`, the v3 step in `connect`, `thinking_tokens`, and listing rows; `tracker.py` runs `steps` after `classify` in its own try block.
+- `step_time` (Python, over `step_work` and `activity`) stands in for the CL-3.1 SQL until the `{steps}` placeholder exists; tests and the sanity script use it. It follows the same gap rule as `agent_s`.
+- The v3 migration runs as its own transaction after the v1/v2 script. A starter that waited on the lock while another finished v3 can briefly set the version back to 2 (that script ends with `user_version = 2`) and then redoes v3 idempotently; the 8-thread tests on fresh, v1, and v2 databases end at 3.
+- `test_classify.py` builds its v1 and v2 databases by importing with today's code and dropping the newer columns, tables, and views, because the old schema can no longer receive today's inserts.
+- Known limits (not fixed): `*plan*.md` also matches names like `airplane.md`; `requirements.txt` is a `.txt` file, so its edits are 5.4 (not 3.3); `bash_cmd` splits on operators even inside quotes (harmless: only allowlisted words are stored).
+- Real-data run (CL-2 sanity, 389 sessions, 42,635 steps, aggregates only; see CL-3.4 for the formal record): rule 88.8% of steps, proxy 11.2%, none 0.0% (5 unclassified); labels equal message totals exactly; step time equals `agent_s` exactly (694,289 s at idle 300); proxy time share 29.9% (mostly 5.4 text-only steps); reasoning known on 99.9% of steps; 0 coarse steps on a fresh import.
+
+#### User decisions (the former open questions)
+1. Cache writes: growth split, new content is Input, re-stored context is Cached.
+2. Docs edits that are not plans or specs: 5.4 Progress & Summary Reporting; plan-like files stay 2.2 (path lists in rules 3 and 6).
+3. Text-only steps: 2.1 mid-turn, 5.4 as the last step of a turn.
+4. Defaults kept: `Agent` launches 2.3, 4.4 only the step right after an error, all MCP calls 1.4.
 
 ### Later, not planned in detail
 - Other agents via `tracker add` (write one usage row: agent, session, model, tokens, timestamps).

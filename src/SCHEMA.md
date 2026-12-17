@@ -7,10 +7,10 @@ Add `--no-import` to skip the import of new transcript lines. Facts only: tokens
 ## Tables (ts and *_at are Unix seconds, UTC; tokens are counts)
 - sessions: session_id, project, started_at, ended_at, version, n_prompts (human prompts).
 - messages: one row per model response (message_id). session_id, agent_id (set for subagents), is_sidechain,
-  ts, model, input_tokens (excludes cache reads and writes), output_tokens, cache_read_tokens, cache_write_tokens, effort, version.
-  Total input = input + cache_read + cache_write.
+  ts, model, input_tokens (excludes cache reads and writes), output_tokens, thinking_tokens (part of output_tokens),
+  cache_read_tokens, cache_write_tokens, effort, version. Total input = input + cache_read + cache_write.
 - tool_calls: tool_use_id, message_id, session_id, ts, name, kind (builtin, mcp, skill, agent), mcp_server, mcp_tool,
-  skill, subagent_type, file_path (file tools), bash_head (first word only), result_ts, is_error.
+  skill, subagent_type, file_path (file tools), bash_head (first word), bash_cmd (allowlisted subcommand), result_ts, is_error.
 - skill_uses: session_id, ts, skill, via (tool or slash). Prefer the view skill_uses_shown.
 - agents: agent_id, session_id, agent_type, model, effort, spawn_depth.
 - activity: session_id, agent_id, ts, kind (prompt or other). The source of all time numbers.
@@ -20,7 +20,12 @@ Add `--no-import` to skip the import of new transcript lines. Facts only: tokens
 ## Derived tables and views
 - session_setup: one row per session. setup_id (same id = same skills, MCP servers, instruction files, model,
   effort, version), n_skills, n_mcp, n_instructions, model, effort, version.
-- turn_work: one row per turn (a human prompt up to the next). session_id, turn_start, work_type (rules in work_types.toml).
+- turn_work (legacy): one row per turn (a human prompt up to the next). session_id, turn_start, work_type (work_types.toml).
+- step_work: one row per step (message_id). session_id, agent_id, ts, turn_start, activity, basis (rule/proxy/none), coarse,
+  input_activity, input_basis, label_input (context growth), label_output (output minus reasoning), label_reasoning, label_cached, est_tools.
+- work_activities(id, name, grp, grp_name): the 20 activities in 5 groups plus unclassified (from activities.toml).
+- step_tokens(session_id, ts, activity, basis, label_input, label_output, label_reasoning, label_cached): attributed labels
+  (output/reasoning/cached to step activity; input growth to prior step or 1.1; session-start listing estimate to 5.1).
 - setup_items(session_id, kind skill/mcp/instructions, item): what each session had loaded.
 - skill_uses_shown: skill_uses where via is tool, or slash and the skill is in the session's listing (built-ins like /clear drop out).
 - setup_changes: per project, sessions whose setup differs from the previous one: added, removed, also_changed.
@@ -29,11 +34,12 @@ Add `--no-import` to skip the import of new transcript lines. Facts only: tokens
 - Dedupe: a streamed response is many transcript lines with one message_id; it is one messages row. Never sum
   tokens from anywhere else. Subagent rows (is_sidechain = 1, agent_id set) belong to the parent session_id and count in session totals.
 - Fan-out: sum tokens from messages alone, or in a per-session subquery, before joining tool_calls, skill_uses or activity;
-  joining first multiplies the sums. Use COUNT(DISTINCT ...) when joining for counts.
+  joining first multiplies the sums. Use COUNT(DISTINCT ...) when joining for counts. `step_tokens` has up to three rows
+  per step: sum it alone, never join `tool_calls` before summing; `label_*` columns are not raw `input_tokens` / `output_tokens`.
 - Time is not stored. Active time = sum of gaps between consecutive activity.ts in a session, counting gaps up to the
   idle cutoff (default 300 s); wall time = last minus first; agent time = active time after the first prompt, excluding gaps that end in a prompt.
-  Easiest: start a query with `{sessions}` (one row per session in CTE s: prompts, wall_s, active_s, agent_s, i, o, cr, cw, calls, mcp, skills)
-  or `{filter}` (CTE f: sessions after the variable filters; it also drops sessions with project NULL).
+  Easiest: `{sessions}` (CTE s: prompts, wall_s, active_s, agent_s, i, o, cr, cw, calls, mcp, skills),
+  `{filter}` (CTE f: filtered sessions, drops NULL projects), or `{steps}` (CTE st: activity, basis, agent_s per counted gap).
 - Project: the session's launch directory, worktrees folded into their repo root; NULL means none.
   Panels show the last path component (two when ambiguous); sessions.project holds the full path.
 - Variables (given with --var name=value, default all, work in --sql and --panel): project (path or last component),
@@ -53,9 +59,9 @@ Setup changes:
 ```sql
 SELECT project, datetime(started_at, 'unixepoch') AS started, prev_setup, setup_id, added, removed, also_changed FROM setup_changes ORDER BY started_at
 ```
-Work types:
+Tokens by activity group:
 ```sql
-SELECT work_type, COUNT(*) AS turns FROM turn_work GROUP BY work_type ORDER BY work_type
+SELECT w.grp_name, SUM(t.label_input) AS input, SUM(t.label_output) AS output, SUM(COALESCE(t.label_reasoning, 0)) AS reasoning, SUM(t.label_cached) AS cached FROM step_tokens t JOIN work_activities w ON w.id = t.activity GROUP BY w.grp, w.grp_name ORDER BY w.grp
 ```
 Loaded vs used (skills in a session's listing, and whether the session used them):
 ```sql

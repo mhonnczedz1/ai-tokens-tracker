@@ -2,8 +2,9 @@
 # is loaded after this one: same variable or dashboard name replaces it, new names are added.
 #
 # Variables are SQL named parameters (:project, :model, :since, :idle). "all" binds NULL, digits bind
-# as integers. Panel SQL may start with {filter} (CTE f: sessions after the variable filters) or
-# {sessions} (CTE s: one row per session with time, token, and tool totals). Columns ending in _s
+# as integers. Panel SQL may start with {filter} (CTE f: sessions after the variable filters),
+# {sessions} (CTE s: one row per session with time, token, and tool totals), or {steps} (CTEs f, fm, sg, so, st:
+# one row per counted agent-time gap attributed to its step). Columns ending in _s
 # are shown as durations. Every panel must use every variable its dashboard shows, except :idle, which only
 # matters to panels with time columns (tests check this). With :model set, session panels keep the sessions
 # that used that model. A column named project is shown by its short name. Times are local time.
@@ -187,6 +188,7 @@ sql = """{filter}, fm AS (SELECT session_id FROM f WHERE (:model IS NULL OR EXIS
 
 [[dashboards]]
 name = "Work types"
+hidden = true
 
 # Turns are classified by work_types.toml. Agent time counts gaps inside a turn (up to the idle cutoff);
 # tokens are the turn's own responses, subagents included. The row "(outside turns)" holds responses before a
@@ -219,3 +221,109 @@ sql = """{filter}, fm AS (SELECT session_id FROM f WHERE (:model IS NULL OR EXIS
       (SELECT COALESCE(SUM(cache_write_tokens), 0) FROM messages WHERE session_id IN (SELECT session_id FROM fm)) - COALESCE(SUM(tk.cw), 0)
     FROM tk WHERE turn_start IS NOT NULL)
   ORDER BY work_type = '(outside turns)', turns DESC"""
+
+[[dashboards]]
+name = "Activities"
+page = "Work"
+
+[[dashboards.panels]]
+title = "Share by group"
+kind = "table"
+width = "half"
+pct = ["agent_s", "tokens"]
+sql = """{steps},
+  wa AS (SELECT id, MIN(grp) AS grp, MIN(grp_name) AS grp_name FROM work_activities GROUP BY id),
+  tm AS (SELECT wa.grp, SUM(st.agent_s) AS agent_s FROM st JOIN wa ON wa.id = st.activity GROUP BY wa.grp),
+  tk AS (SELECT wa.grp, SUM(t.label_input + t.label_output + COALESCE(t.label_reasoning, 0) + t.label_cached) AS tokens
+    FROM step_tokens t JOIN fm USING (session_id) JOIN wa ON wa.id = t.activity GROUP BY wa.grp),
+  sc AS (SELECT wa.grp, COUNT(*) AS steps FROM step_work sw JOIN fm USING (session_id) JOIN wa ON wa.id = sw.activity GROUP BY wa.grp),
+  gr AS (SELECT DISTINCT grp, grp_name FROM work_activities)
+  SELECT gr.grp_name, COALESCE(tm.agent_s, 0) AS agent_s, COALESCE(tk.tokens, 0) AS tokens, COALESCE(sc.steps, 0) AS steps
+  FROM gr LEFT JOIN tm USING (grp) LEFT JOIN tk USING (grp) LEFT JOIN sc USING (grp)
+  WHERE COALESCE(tm.agent_s, 0) > 0 OR COALESCE(tk.tokens, 0) > 0 OR COALESCE(sc.steps, 0) > 0
+  ORDER BY gr.grp = 'unclassified', CAST(gr.grp AS INTEGER), gr.grp"""
+
+[[dashboards.panels]]
+title = "Agent time per day by group"
+kind = "table"
+width = "half"
+sql = """{steps}
+  SELECT date(f.started_at, 'unixepoch', 'localtime') AS day_local, wa.grp_name AS series, SUM(st.agent_s) AS value
+  FROM st JOIN f USING (session_id) JOIN work_activities wa ON wa.id = st.activity
+  GROUP BY day_local, wa.grp, wa.grp_name
+  ORDER BY day_local, wa.grp = 'unclassified', CAST(wa.grp AS INTEGER), wa.grp"""
+
+[[dashboards.panels]]
+title = "Time and tokens by activity"
+kind = "table"
+width = "full"
+pct = ["agent_s"]
+help = "Input is new context since the step before; Cached is replayed context; Reasoning is part of output."
+sql = """{steps},
+  tm AS (SELECT activity AS id, SUM(agent_s) AS agent_s FROM st GROUP BY activity),
+  tk AS (SELECT activity AS id, SUM(label_input) AS label_input, SUM(label_output) AS label_output,
+    SUM(COALESCE(label_reasoning, 0)) AS label_reasoning, SUM(label_cached) AS label_cached
+    FROM step_tokens JOIN fm USING (session_id) GROUP BY activity),
+  sc AS (SELECT activity AS id, COUNT(*) AS steps FROM step_work JOIN fm USING (session_id) GROUP BY activity)
+  SELECT wa.grp_name, wa.id || ' ' || wa.name AS activity, COALESCE(sc.steps, 0) AS steps,
+    COALESCE(tm.agent_s, 0) AS agent_s, COALESCE(tk.label_input, 0) AS label_input,
+    COALESCE(tk.label_output, 0) AS label_output, COALESCE(tk.label_reasoning, 0) AS label_reasoning,
+    COALESCE(tk.label_cached, 0) AS label_cached
+  FROM work_activities wa LEFT JOIN tm USING (id) LEFT JOIN tk USING (id) LEFT JOIN sc USING (id)
+  WHERE COALESCE(sc.steps, 0) > 0 OR COALESCE(tm.agent_s, 0) > 0 OR COALESCE(tk.label_input, 0) > 0
+    OR COALESCE(tk.label_output, 0) > 0 OR COALESCE(tk.label_reasoning, 0) > 0 OR COALESCE(tk.label_cached, 0) > 0
+  ORDER BY wa.grp = 'unclassified', CAST(wa.grp AS INTEGER), CAST(substr(wa.id, instr(wa.id, '.') + 1) AS INTEGER), wa.id"""
+
+[[dashboards.panels]]
+title = "Reasoning by group"
+kind = "table"
+width = "half"
+sql = """{steps},
+  tk AS (SELECT wa.grp, SUM(CASE WHEN t.label_reasoning IS NOT NULL THEN t.label_reasoning ELSE 0 END) AS label_reasoning,
+    SUM(t.label_output) AS label_output
+    FROM step_tokens t JOIN fm USING (session_id) JOIN work_activities wa ON wa.id = t.activity GROUP BY wa.grp),
+  unk AS (SELECT wa.grp, COUNT(*) AS steps_reasoning_unknown
+    FROM step_work sw JOIN fm USING (session_id) JOIN work_activities wa ON wa.id = sw.activity
+    WHERE sw.label_reasoning IS NULL GROUP BY wa.grp),
+  gr AS (SELECT DISTINCT grp, grp_name FROM work_activities)
+  SELECT gr.grp_name, COALESCE(tk.label_reasoning, 0) AS label_reasoning, COALESCE(tk.label_output, 0) AS label_output,
+    CASE WHEN COALESCE(tk.label_reasoning, 0) + COALESCE(tk.label_output, 0) > 0
+      THEN ROUND(1.0 * COALESCE(tk.label_reasoning, 0) / (COALESCE(tk.label_reasoning, 0) + COALESCE(tk.label_output, 0)), 3)
+      ELSE NULL END AS reasoning_share,
+    COALESCE(unk.steps_reasoning_unknown, 0) AS steps_reasoning_unknown
+  FROM gr LEFT JOIN tk USING (grp) LEFT JOIN unk USING (grp)
+  WHERE COALESCE(tk.label_reasoning, 0) > 0 OR COALESCE(tk.label_output, 0) > 0 OR COALESCE(unk.steps_reasoning_unknown, 0) > 0
+  ORDER BY gr.grp = 'unclassified', CAST(gr.grp AS INTEGER), gr.grp"""
+
+[[dashboards.panels]]
+title = "How steps were labeled"
+kind = "table"
+width = "half"
+help = "Proxy and estimate rows are inferred, not observed."
+sql = """{steps},
+  bs(basis) AS (VALUES ('rule'), ('proxy'), ('estimate'), ('none')),
+  sc AS (SELECT basis, COUNT(*) AS steps, SUM(coarse) AS coarse_steps FROM step_work JOIN fm USING (session_id) GROUP BY basis),
+  tm AS (SELECT basis, SUM(agent_s) AS agent_s FROM st GROUP BY basis),
+  tk AS (SELECT basis, SUM(label_input + label_output + COALESCE(label_reasoning, 0) + label_cached) AS tokens
+    FROM step_tokens JOIN fm USING (session_id) GROUP BY basis)
+  SELECT bs.basis, COALESCE(sc.steps, 0) AS steps, COALESCE(sc.coarse_steps, 0) AS coarse_steps,
+    COALESCE(tm.agent_s, 0) AS agent_s, COALESCE(tk.tokens, 0) AS tokens
+  FROM bs LEFT JOIN sc USING (basis) LEFT JOIN tm USING (basis) LEFT JOIN tk USING (basis)
+  WHERE COALESCE(sc.steps, 0) > 0 OR COALESCE(tm.agent_s, 0) > 0 OR COALESCE(tk.tokens, 0) > 0"""
+
+[[dashboards.panels]]
+title = "Session start overhead (estimate)"
+kind = "table"
+width = "half"
+help = "Estimate: listing characters / 4."
+sql = """{steps},
+  first AS (SELECT session_id, label_input, est_tools,
+    ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY ts, message_id) AS rn
+    FROM step_work JOIN fm USING (session_id) WHERE agent_id IS NULL),
+  ls AS (SELECT DISTINCT session_id FROM context_items WHERE kind = 'listing' AND chars > 0)
+  SELECT (SELECT COUNT(*) FROM fm) AS sessions,
+    (SELECT COUNT(*) FROM fm JOIN ls USING (session_id)) AS sessions_with_listing_sizes,
+    COALESCE(SUM(label_input), 0) AS first_step_input,
+    COALESCE(SUM(label_input - est_tools), 0) AS est_rules_and_prompt,
+    COALESCE(SUM(est_tools), 0) AS est_tool_and_skill_listings
+  FROM first WHERE rn = 1"""

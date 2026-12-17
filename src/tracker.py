@@ -20,6 +20,7 @@ import classify
 import ingest
 import queries
 import setup
+import steps
 
 DURATION = {"active", "agent"}
 
@@ -81,6 +82,11 @@ def query_command(a, db, source):
             classify.classify(conn, rules, classify.stale_sessions(conn, classify.rules_hash(rules)))
         except classify.RulesError as e:
             print("warning: work types: %s" % e, file=sys.stderr)
+        try:
+            acts = steps.load_rules()
+            steps.classify(conn, acts, steps.stale_sessions(conn, steps.rules_hash(acts)))
+        except classify.RulesError as e:
+            print("warning: activities: %s" % e, file=sys.stderr)
         conn.close()
         if slow:
             print("tracker: import done in %.0f s" % (time.time() - t0), file=sys.stderr)
@@ -123,19 +129,31 @@ def main(argv=None):
     counts = ingest.run(conn, source, full=getattr(a, "full", False))
     types = counts.pop("skipped_types")
     summary = ", ".join("%s %d" % (k.replace("_", " "), v) for k, v in counts.items())
+    setup.derive(conn, setup.stale(conn))
+    errors, done, nsteps = [], 0, 0
     try:
-        setup.derive(conn, setup.stale(conn))
         rules = classify.load_rules()
         done = classify.classify(conn, rules, None if a.cmd == "classify" else classify.stale_sessions(conn, classify.rules_hash(rules)))
     except classify.RulesError as e:
+        errors.append("work types: %s" % e)
+    try:  # its own try block: a bad file of one kind does not block the other
+        acts = steps.load_rules()
+        nsteps = steps.classify(conn, acts, None if a.cmd == "classify" else steps.stale_sessions(conn, steps.rules_hash(acts)))
+    except classify.RulesError as e:
+        errors.append("activities: %s" % e)
+    if errors:
         print(summary)
-        sys.exit("work types: %s\nthe import was saved; fix the rules file and run any command to classify" % e)
+        sys.exit("\n".join(errors) + "\nthe import was saved; fix the rules file and run any command to classify")
     if a.cmd == "import":
         print(summary)
         if types:
             print("skipped by type: " + ", ".join("%s %d" % t for t in types.most_common()))
+        old = conn.execute("SELECT COUNT(DISTINCT f.path) FROM files f JOIN tool_calls t ON t.src = f.path WHERE f.missing = 0"
+                           " AND t.name = 'Bash' AND t.bash_cmd IS NULL AND t.bash_head IS NOT NULL").fetchone()[0]
+        if old:
+            print("%d transcripts were read before reasoning tokens and Bash subcommands were captured; run `tracker import --full` once" % old)
     elif a.cmd == "classify":
-        print("classified %d turns" % done)
+        print("classified %d turns, %d steps" % (done, nsteps))
     elif a.cmd == "serve":
         conn.close()
         import serve

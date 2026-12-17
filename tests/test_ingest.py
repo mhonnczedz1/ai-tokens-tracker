@@ -67,8 +67,11 @@ try:
           proj == {"sessA": "/work/demo", "sessB": "/work/demo", "sessC": None, "sessD": "/work/extra"}, proj)
     check("context items stored without content",
           q("SELECT kind, COUNT(*) FROM context_items GROUP BY kind ORDER BY kind")
-          == [("instructions", 1), ("skill", 3), ("tool", 2)]
+          == [("instructions", 1), ("listing", 3), ("skill", 3), ("tool", 2)]
           and one("SELECT chars FROM context_items WHERE kind='instructions'") == 40)
+    check("listing rows hold name, hash, and size only",
+          q("SELECT name, length(sha1), chars > 0 FROM context_items WHERE kind='listing' ORDER BY name")
+          == [("deferred_tools_delta", 40, 1), ("skill_listing", 40, 1), ("skill_listing", 40, 1)])
     check("skipped lines counted by type",
           dict(counts["skipped_types"]) == {"mystery-type": 1, "?": 1, "assistant": 1, "attachment": 1}, counts["skipped_types"])
     check("prompt-like lines without origin are not prompts",
@@ -152,6 +155,40 @@ try:
     check("deleted file keeps rows and is marked missing",
           r["files_missing"] == 1 and c3.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == n
           and c3.execute("SELECT missing FROM files WHERE path=?", (path,)).fetchone() == (1,))
+
+    # Version 3 facts: thinking tokens, Bash subcommands, listing sizes.
+    from fixtures import Writer, text, use, usage
+    r3 = os.path.join(tmp, "v3")
+    w = Writer(fixtures.T0, "sessT", "/work/t")
+    w.user(1, "go", origin={"kind": "human"})
+    for t, th in ((2, 0), (3, 40), (4, 12)):  # one response over three lines: the largest value wins
+        w.asst(t, "mt1", [text()], usage(1, 50, think=th))
+    w.asst(5, "mt2", [text()], usage(1, 5))  # no line carries the field: NULL
+    w.asst(6, "mt3", [text()], usage(1, 5))  # the field appears on a later line only
+    w.asst(7, "mt3", [text()], usage(1, 5, think=3))
+    w.asst(8, "mt4", [use("tb1", "Bash", command='git commit -m "%s"' % fixtures.SECRET)], usage(1, 5))
+    w.asst(9, "mt5", [use("tb2", "Bash", command="cd a")], usage(1, 5))
+    w.line("attachment", 9, attachment={"type": "mcp_instructions_delta", "text": fixtures.SECRET})
+    w.save(os.path.join(r3, "-work-t", "sessT.jsonl"))
+    c3 = ingest.connect(os.path.join(tmp, "v3.db"))
+    ingest.run(c3, r3)
+    th = dict(c3.execute("SELECT message_id, thinking_tokens FROM messages").fetchall())
+    check("thinking tokens: max of the streamed lines, NULL when absent, later line fills NULL",
+          th == {"mt1": 40, "mt2": None, "mt3": 3, "mt4": None, "mt5": None}, th)
+    check("Bash call stores the subcommand, not the message",
+          c3.execute("SELECT bash_cmd FROM tool_calls WHERE tool_use_id='tb1'").fetchone() == ("git commit",)
+          and c3.execute("SELECT bash_cmd, bash_head FROM tool_calls WHERE tool_use_id='tb2'").fetchone() == ("cd", "cd"))
+    check("mcp_instructions_delta is a listing row with size and no text",
+          c3.execute("SELECT name, chars > 0 FROM context_items WHERE kind='listing'").fetchall() == [("mcp_instructions_delta", 1)])
+    check("privacy: synthetic message, prompt, and attachment text never reach the database",
+          fixtures.SECRET not in "\n".join(c3.iterdump()))
+    cases = [("cd /x && git status", "git status"), ("git -C /x diff", "git diff"), ("git frobnicate", "git"),
+             ("npm run build", "npm run"), ("FOO=1 pytest -q", "pytest"), ("python3 -m pytest -q", "python3 -m pytest"),
+             ("cd a; ./run.sh x", "run.sh"), ("cd a", "cd"), ("ls | grep x", "ls"), ("git commit -m \"%s\"" % fixtures.SECRET, "git commit"),
+             ("git -c a=b -C d log --oneline", "git log"), ("python -m http.server", "python"), ("python3 -m mypy x", "python3 -m mypy"),
+             ("sudo npm ci", "npm ci"), ("export A=1 && source x && make test", "make test"), ("echo $(cat x)", "echo"), ("", None)]
+    bad = [(c, ingest.bash_cmd(c), want) for c, want in cases if ingest.bash_cmd(c) != want]
+    check("bash_cmd case table (%d cases)" % len(cases), not bad, bad)
 finally:
     shutil.rmtree(tmp)
 fixtures.finish()

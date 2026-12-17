@@ -27,6 +27,18 @@ s AS (SELECT f.session_id, f.project, f.started_at, f.n_prompts AS prompts,
   FROM f LEFT JOIN t USING (session_id) LEFT JOIN tok USING (session_id)
   LEFT JOIN tc USING (session_id) LEFT JOIN su USING (session_id))"""
 
+# One row per counted agent-time gap, attributed to the step active at the end of the gap.
+STEPS = FILTER + """,
+fm AS (SELECT session_id FROM f WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model))),
+sg AS (SELECT session_id, ts, kind, ts - LAG(ts) OVER w AS gap, MAX(CASE WHEN kind = 'prompt' THEN ts END) OVER w AS turn_start
+  FROM activity WHERE session_id IN (SELECT session_id FROM fm)
+  WINDOW w AS (PARTITION BY session_id ORDER BY ts, rowid ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)),
+so AS (SELECT session_id, gap, (SELECT sw.message_id FROM step_work sw WHERE sw.session_id = sg.session_id AND sw.turn_start = sg.turn_start
+    AND sw.ts <= sg.ts ORDER BY sw.ts DESC, sw.message_id DESC LIMIT 1) AS owner
+  FROM sg WHERE turn_start IS NOT NULL AND kind != 'prompt' AND gap <= :idle),
+st AS (SELECT so.session_id, COALESCE(w.activity, '1.1') AS activity, COALESCE(w.basis, 'proxy') AS basis, so.gap AS agent_s
+  FROM so LEFT JOIN step_work w ON w.message_id = so.owner)"""
+
 TOTALS = "SUM(prompts), SUM(active_s), SUM(agent_s), SUM(i), SUM(o), SUM(cr), SUM(cw), SUM(calls), SUM(mcp), SUM(skills)"
 HEAD = ["sessions", "prompts", "active", "agent", "input", "output", "cache read", "cache write",
         "tool calls", "MCP calls", "skill uses"]

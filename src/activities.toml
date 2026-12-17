@@ -1,0 +1,169 @@
+# Activity rules: each model response (a step) gets one activity from this file. A user file (env TRACKER_ACTIVITIES,
+# default ~/.claude/tracker/activities.toml) replaces this one entirely. A changed file reclassifies old steps on the next run.
+# The older work_types.toml keeps driving the per-turn work types and is not affected.
+#
+# [groups] and [activities] name the taxonomy. Ids look like "1.2"; the part before the dot must be a group.
+# The ids 1.1, 2.1, 4.1, 4.4, 5.1, and 5.4 must exist: fixed proxies in the code use them.
+#
+# [[rules]]: the first rule (file order) that matches a tool call decides. A step with several calls takes the
+# activity of the earliest rule that any of its calls matches. A rule lists an "activity" and at least one condition:
+#   tools   tool names (globs, for example "mcp__*")
+#   paths   file path of the call (globs)
+#   bash    the Bash command word plus its allowlisted subcommand, for example "git status" (old rows: the first word only)
+#   skills  skill names (globs)
+#   write   "create" or "update" (Write calls only; update when the same path appeared in an earlier call of the session)
+# All listed conditions must match the same call. Globs are case-insensitive and "*" also matches "/". A glob without
+# "/" matches only the file name or tool name. A step with calls that no rule matches is "unclassified".
+#
+# Documentation edits (user decision): files named like plans, specs, ADRs, designs, roadmaps, or todos stay 2.2
+# (rule 3); every other .md, .mdx, .rst, .txt file is 5.4 Progress & Summary Reporting (rule 6).
+
+[groups]
+"1" = "Discovery & Context"
+"2" = "Planning & Design"
+"3" = "Coding & Implementation"
+"4" = "Testing & Verification"
+"5" = "Operations & Meta"
+
+[activities]
+"1.1" = "Prompt & Instruction Ingestion"
+"1.2" = "Codebase Searching"
+"1.3" = "Source File Reading"
+"1.4" = "External & Doc Lookup"
+"1.5" = "Requirement Clarification"
+"2.1" = "Architecture & Trade-off Analysis"
+"2.2" = "Plan & Spec Writing"
+"2.3" = "Task Decomposition"
+"3.1" = "New Code Creation"
+"3.2" = "Code Editing & Refactoring"
+"3.3" = "Config & Schema Authoring"
+"3.4" = "Dependency Management"
+"4.1" = "Test Strategy & Case Design"
+"4.2" = "Test Writing"
+"4.3" = "Test & Build Execution"
+"4.4" = "Root-Cause Debugging"
+"5.1" = "Tool & Skill Discovery"
+"5.2" = "Version Control (Git)"
+"5.3" = "Environment & Shell Ops"
+"5.4" = "Progress & Summary Reporting"
+
+# 1
+[[rules]]
+activity = "1.5"
+tools = ["AskUserQuestion"]
+
+# 2
+[[rules]]
+activity = "2.2"
+tools = ["ExitPlanMode", "EnterPlanMode"]
+
+# 3: edits to plan-like files (see the note above)
+[[rules]]
+activity = "2.2"
+tools = ["Edit", "Write", "NotebookEdit"]
+paths = ["*plan*.md", "*spec*.md", "*adr*.md", "*/adr/*", "*/decisions/*", "*design*.md", "*roadmap*.md", "*todo*.md", "*todo*.txt", "*rfc*.md"]
+
+# 4
+[[rules]]
+activity = "4.2"
+tools = ["Edit", "Write", "NotebookEdit"]
+paths = ["*/tests/*", "*/test/*", "*/__tests__/*", "test_*", "*_test.*", "*.test.*", "*.spec.*", "conftest.py", "fixtures*"]
+
+# 5
+[[rules]]
+activity = "3.3"
+tools = ["Edit", "Write", "NotebookEdit"]
+paths = ["dockerfile*", "*compose*.y*ml", "*.toml", "*.yaml", "*.yml", "*.json", "*.ini", "*.cfg", "*.conf", ".env*", "makefile", "*.mk", "*/migrations/*", "*.sql", "*.tf", "*.plist", ".gitignore"]
+
+# 6: other documentation
+[[rules]]
+activity = "5.4"
+tools = ["Edit", "Write", "NotebookEdit"]
+paths = ["*.md", "*.mdx", "*.rst", "*.txt"]
+
+# 7
+[[rules]]
+activity = "3.1"
+tools = ["Write"]
+write = ["create"]
+
+# 8
+[[rules]]
+activity = "3.2"
+tools = ["Edit", "Write", "NotebookEdit"]
+
+# 9
+[[rules]]
+activity = "3.4"
+bash = ["npm install", "npm i", "npm ci", "npm add", "npm remove", "npm uninstall", "npm update",
+        "yarn install", "yarn i", "yarn ci", "yarn add", "yarn remove", "yarn uninstall", "yarn update",
+        "pnpm install", "pnpm i", "pnpm ci", "pnpm add", "pnpm remove", "pnpm uninstall", "pnpm update",
+        "uv add", "uv remove", "uv sync", "uv lock", "uv pip", "pip* install", "pip* uninstall",
+        "poetry add", "poetry remove", "poetry install", "poetry update", "poetry lock",
+        "cargo add", "cargo remove", "cargo update", "go get", "go mod",
+        "brew install", "brew upgrade", "brew uninstall", "python* -m pip"]
+
+# 10
+[[rules]]
+activity = "4.3"
+bash = ["pytest", "npm test", "npm run", "yarn test", "yarn run", "pnpm test", "pnpm run",
+        "npx tsc", "npx jest", "npx vitest", "npx eslint", "npx prettier", "npx playwright", "npx mocha", "node --test",
+        "cargo build", "cargo test", "cargo check", "cargo clippy", "go build", "go test", "go vet",
+        "make", "make *", "tsc", "mypy", "ruff", "eslint", "jest", "vitest", "swift build", "swift test", "xcodebuild",
+        "python* -m pytest", "python* -m unittest", "python* -m mypy", "python* -m ruff"]
+
+# 11
+[[rules]]
+activity = "5.2"
+bash = ["git", "git *", "gh", "gh *"]
+
+# 12
+[[rules]]
+activity = "1.2"
+tools = ["Grep", "Glob", "LS", "LSP"]
+
+# 13
+[[rules]]
+activity = "1.2"
+bash = ["grep", "rg", "find", "fd", "ls", "tree", "ag", "ack", "wc"]
+
+# 14
+[[rules]]
+activity = "1.1"
+tools = ["Read"]
+paths = ["CLAUDE.md", "AGENTS.md", "SKILL.md"]
+
+# 15
+[[rules]]
+activity = "1.3"
+tools = ["Read", "NotebookRead"]
+
+# 16
+[[rules]]
+activity = "1.3"
+bash = ["cat", "head", "tail", "less", "sed", "awk", "jq", "diff"]
+
+# 17
+[[rules]]
+activity = "1.4"
+tools = ["WebFetch", "WebSearch", "ReadMcpResourceTool", "mcp__*"]
+
+# 18
+[[rules]]
+activity = "5.1"
+tools = ["Skill", "ToolSearch", "ListMcpResourcesTool", "ListAgents"]
+
+# 19
+[[rules]]
+activity = "2.3"
+tools = ["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "Agent", "Task", "Workflow"]
+
+# 20
+[[rules]]
+activity = "5.4"
+tools = ["SendMessage", "SubagentHandback", "ReportFindings", "StructuredOutput"]
+
+# 21
+[[rules]]
+activity = "5.3"
+tools = ["Bash", "Monitor", "TaskStop", "TaskOutput", "BashOutput", "KillShell", "Cron*"]

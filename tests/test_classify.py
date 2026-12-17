@@ -4,6 +4,7 @@
 Run from the repo root: python3 -I tracker/tests/test_classify.py
 """
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -84,18 +85,52 @@ try:
     r_.asst(1, "mR1", [text()], usage(7, 3))  # a session with no human prompt at all
     r_.save(os.path.join(d, "sessR.jsonl"))
 
-    # Upgrade: a database made by the version 1 schema (as Phases 1 and 2 left it) keeps its rows and gains the new tables.
-    old = sqlite3.connect(db)
-    old.executescript(ingest.SCHEMA.read_text())
-    ingest.run(old, root)
+    # Upgrade: databases left by older versions keep their rows and gain the new tables and columns.
+    V3_VIEWS, V3_TABLES = ("step_tokens",), ("step_work", "work_activities")
+    V2_VIEWS, V2_TABLES = ("setup_changes", "setup_items", "skill_uses_shown"), ("session_setup", "turn_work")
+
+    def old_db(path, version, half_done=False):
+        """A database as an older release left it: imported with today's code, then the newer parts removed."""
+        c = ingest.connect(path)
+        ingest.run(c, root)
+        for v in V3_VIEWS + (V2_VIEWS if version == 1 else ()):
+            c.execute("DROP VIEW " + v)
+        for tb in V3_TABLES + (V2_TABLES if version == 1 else ()):
+            c.execute("DROP TABLE " + tb)
+        c.execute("ALTER TABLE tool_calls DROP COLUMN bash_cmd")
+        if not half_done:
+            c.execute("ALTER TABLE messages DROP COLUMN thinking_tokens")
+        c.execute("PRAGMA user_version = %d" % version)
+        c.commit()
+        c.close()
+    pv1 = os.path.join(tmp, "v1.db")
+    old_db(pv1, 1)
+    old = sqlite3.connect(pv1)
     n_msgs = old.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
     check("setup: version 1 database before upgrade", old.execute("PRAGMA user_version").fetchone()[0] == 1 and n_msgs > 0)
     old.close()
-    conn = ingest.connect(db)
+    conn = ingest.connect(pv1)
     check("version 1 database upgrades in place, rows kept",
-          conn.execute("PRAGMA user_version").fetchone()[0] == 2 and conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == n_msgs
-          and conn.execute("SELECT COUNT(*) FROM session_setup").fetchone()[0] == 0)
+          conn.execute("PRAGMA user_version").fetchone()[0] == 3 and conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == n_msgs
+          and conn.execute("SELECT COUNT(*) FROM session_setup").fetchone()[0] == 0
+          and conn.execute("SELECT COUNT(*) FROM messages WHERE thinking_tokens IS NOT NULL").fetchone()[0] == 0
+          and conn.execute("SELECT COUNT(*) FROM tool_calls WHERE bash_cmd IS NOT NULL").fetchone()[0] == 0
+          and conn.execute("SELECT COUNT(*) FROM step_work").fetchone()[0] == 0 and conn.execute("SELECT COUNT(*) FROM step_tokens").fetchone()[0] == 0)
     conn.close()
+    for label, half in (("version 2", False), ("version 2 with thinking_tokens already added (half-done)", True)):
+        p2 = os.path.join(tmp, "v2%s.db" % half)
+        old_db(p2, 2, half)
+        c = sqlite3.connect(p2)
+        keep = c.execute("SELECT COUNT(*) FROM messages").fetchone()[0], c.execute("SELECT COUNT(*) FROM tool_calls").fetchone()[0]
+        c.close()
+        c = ingest.connect(p2)
+        cols = lambda tb: [r[1] for r in c.execute("PRAGMA table_info(%s)" % tb)]
+        check(label + " database upgrades in place, rows kept, new columns NULL",
+              c.execute("PRAGMA user_version").fetchone()[0] == 3 and keep == (c.execute("SELECT COUNT(*) FROM messages").fetchone()[0],
+              c.execute("SELECT COUNT(*) FROM tool_calls").fetchone()[0]) and cols("messages")[-1] == "thinking_tokens"
+              and cols("tool_calls")[-1] == "bash_cmd" and c.execute("SELECT COUNT(*) FROM tool_calls WHERE bash_cmd IS NOT NULL").fetchone()[0] == 0
+              and c.execute("SELECT COUNT(*) FROM session_setup").fetchone()[0] == 0, (keep, cols("messages")[-2:]))
+        c.close()
     r = run("import")
     check("import after upgrade derives setups and classifies old data", r.returncode == 0, r.stderr)
     conn = sqlite3.connect(db)
@@ -144,7 +179,7 @@ try:
     before = conn.execute("SELECT * FROM turn_work ORDER BY 1, 2").fetchall()
     r = run("classify")
     after = conn.execute("SELECT * FROM turn_work ORDER BY 1, 2").fetchall()
-    check("classify re-runs without duplicates", r.returncode == 0 and "classified 26 turns" in r.stdout and after == before, r.stdout + r.stderr)
+    check("classify re-runs without duplicates", r.returncode == 0 and re.search(r"classified 26 turns, \d+ steps", r.stdout) and after == before, r.stdout + r.stderr)
     rules = env["TRACKER_WORK_TYPES"]
     open(rules, "w").write('[[types]]\nname = "py work"\npaths = ["*.py"]\n[[types]]\nname = "any edit"\ntools = ["Edit"]\n')
     r = run("classify")
@@ -217,9 +252,12 @@ try:
     c.close()
     c = ingest.connect(p1)
     check("a leftover table from a half-done migration still upgrades",
-          c.execute("PRAGMA user_version").fetchone()[0] == 2 and c.execute("SELECT COUNT(*) FROM setup_changes").fetchone()[0] == 0)
+          c.execute("PRAGMA user_version").fetchone()[0] == 3 and c.execute("SELECT COUNT(*) FROM setup_changes").fetchone()[0] == 0)
     c.close()
-    for label, make in (("fresh", lambda p: None), ("version 1", lambda p: v1_db(p).close())):
+    pv2 = os.path.join(tmp, "v2.dbtemplate")
+    old_db(pv2, 2)
+    for label, make in (("fresh", lambda p: None), ("version 1", lambda p: v1_db(p).close()),
+                        ("version 2", lambda p: shutil.copy(pv2, p))):
         for rnd in range(8):  # one round can pass by luck, so repeat with 8 starters each
             path = os.path.join(tmp, "%s-race%d.db" % (label.replace(" ", ""), rnd))
             make(path)
@@ -229,16 +267,16 @@ try:
                     gate.wait()
                     cc = ingest.connect(path)
                     results.append((cc.execute("PRAGMA user_version").fetchone()[0],
-                                    cc.execute("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('session_setup', 'turn_work', 'messages')").fetchone()[0]))
+                                    cc.execute("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('session_setup', 'turn_work', 'messages', 'step_work')").fetchone()[0]))
                     cc.close()
                 except Exception as e:
                     results.append(repr(e))
             ts = [threading.Thread(target=go) for _ in range(8)]
             [t.start() for t in ts]
             [t.join() for t in ts]
-            if results != [(2, 3)] * 8:
+            if results != [(3, 4)] * 8:
                 break
-        check("8 threads connecting at once to a %s database all succeed, 8 rounds" % label, results == [(2, 3)] * 8 and rnd == 7, results)
+        check("8 threads connecting at once to a %s database all succeed, 8 rounds" % label, results == [(3, 4)] * 8 and rnd == 7, results)
 finally:
     shutil.rmtree(tmp)
 fixtures.finish()
