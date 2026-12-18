@@ -199,7 +199,7 @@ def panel_columns(db, cfg):
             if p.get("hidden"):
                 continue
             try:
-                res = query(db, "SELECT * FROM (" + expand(p["sql"]) + ") LIMIT 0", bind(cfg, {}))
+                res = query(db, "SELECT * FROM (" + expand(p["sql"]) + "\n) LIMIT 0", bind(cfg, {}))  # the newline keeps a trailing -- comment from eating the bracket
             except (sqlite3.Error, ValueError) as e:
                 errors.append('dashboard "%s" panel "%s": %s' % (d["name"], p["title"], e))
                 continue

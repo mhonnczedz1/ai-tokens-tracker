@@ -12,11 +12,13 @@
 #
 # Dashboard fields: name, page (sidebar page; default the name), hidden (true: not shown, still queryable).
 # Panel fields: title, kind, sql, and optional width (full, half, third; default full), help (one line under the title),
-# hidden (true: not drawn, still queryable), big (stat: how many leading columns are large; default all),
+# section (a heading drawn above the cards from this one on; a new value starts a new section), link (a page name: adds "Open <page>" to the card footer,
+# keeping the filters), hidden (true: not drawn, still queryable), big (stat: how many leading columns are large; default all),
 # delta (stat: adds the previous period of the same length to each large tile; none for All time), pct (share: columns that get a percent and a bar; default the first number column).
 # Dashboards that share a page value are drawn on one sidebar page, in file order. Two dashboards are special: "Compare" (run once per side,
 # A and B, and joined; its panels must use :setup and :model) and "Session detail" (hidden; the Sessions drawer; its panels use only :session
-# and :idle). A table column named session_id opens that drawer.
+# and :idle). A table column named session_id opens that drawer. A column ending in _share is shown as a percent. Every column a visible panel shows needs a
+# definition in the GLOSSARY list in index.html (the Reference page and the header tooltips read it); the tests fail when one is missing.
 # Kinds and the SQL shape each expects:
 #   table    any columns; click a header to sort.
 #   bar      label, value.
@@ -327,7 +329,7 @@ sql = """{steps},
 
 [[dashboards.panels]]
 title = "Reasoning by group"
-section = "How steps were labeled"
+section = "Labeling"
 kind = "table"
 width = "half"
 sql = """{steps},
@@ -349,7 +351,7 @@ sql = """{steps},
 
 [[dashboards.panels]]
 title = "How steps were labeled"
-section = "How steps were labeled"
+section = "Labeling"
 kind = "table"
 width = "half"
 help = "Proxy and estimate rows are inferred, not observed."
@@ -601,8 +603,9 @@ width = "half"
 help = "Instruction files loaded at session start, with their average size. Estimate: characters / 4."
 sql = """{filter} SELECT c.name AS file, COUNT(DISTINCT c.session_id) AS sessions_loaded, ROUND(AVG(c.chars)) AS chars,
   ROUND(AVG(c.chars) / 4.0) AS est_tokens
-  FROM context_items c JOIN f ON f.session_id = c.session_id
-  WHERE c.kind = 'instructions' AND c.chars > 0 AND (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = c.session_id AND x.model = :model))
+  FROM (SELECT session_id, name, MAX(chars) AS chars FROM context_items WHERE kind = 'instructions' GROUP BY session_id, name) c
+  JOIN f ON f.session_id = c.session_id
+  WHERE c.chars > 0 AND (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = c.session_id AND x.model = :model))
   GROUP BY c.name ORDER BY AVG(c.chars) DESC, c.name"""
 
 [[dashboards]]

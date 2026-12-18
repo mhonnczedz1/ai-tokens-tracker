@@ -299,6 +299,11 @@ eq("activeFilters: a changed filter is a chip with its name and label", activeFi
 eq("activeFilters: a filter the page does not use is not a chip", activeFilters(AS({ project: "demo", model: "x" }), FD({ project: false })).map(c => c.key), ["model"]);
 eq("activeFilters: idle and extra variables count, in the order given", activeFilters(AS({ idle: "900", extra: { setup: "s1" } }), FD()).map(c => [c.key, c.text]), [["setup", "setup s1"], ["idle", "900 s"]]);
 eq("activeFilters: a changed filter set back to its default is gone", activeFilters(AS({ extra: { setup: "all" } }), FD()).length, 0);
+const T0 = new Date(2026, 11, 18);
+eq("openRange: a preset gives its dates, a custom range its own, and a range it is given wins", [openRange({ period: "7" }, T0), openRange({ period: "custom", start: "2026-01-02", end: "2026-01-05" }, T0), openRange({ period: "previous" }, T0, { start: "2026-10-20", end: "2026-11-18" })],
+  [{ start: "2026-12-12", end: "2026-12-18" }, { start: "2026-01-02", end: "2026-01-05" }, { start: "2026-10-20", end: "2026-11-18" }]);
+eq("openRange: All time and Previous with no dates fall back to the last 30 days, never to broken dates", [openRange({ period: "all" }, T0), openRange({ period: "previous" }, T0)],
+  [{ start: "2026-11-19", end: "2026-12-18" }, { start: "2026-11-19", end: "2026-12-18" }]);
 const mw = t => t.length * 6;
 eq("fitLabel keeps a name that fits, cuts one that does not, and keeps at least a character", [fitLabel("Planning", 100, mw), fitLabel("Discovery & Context", 100, mw), fitLabel("Discovery & Context", 1, mw), fitLabel("x", 1, mw)], ["Planning", "Discovery & C...", "D...", "x"]);
 eq("a cut is never longer than the name, and fitLabel never exceeds the room except at its one-character floor", [fitLabel("ab", 1, mw), fitLabel("abc", 1, mw)], ["ab", "abc"]);
@@ -421,6 +426,56 @@ eq("no NaN anywhere", [fmtNum(NaN), fmtNum(Infinity), fmtDur(NaN), fmtChg(NaN, 1
               for n in sorted({d.get("page", d["name"]) for d in cfg["dashboards"] if not d.get("hidden")} | {"Explore 3D", "SQL"})) and '"": "M' in html)
     check("the More popover opens leftwards from its button, so it never widens the page (Compare put it past the right edge)",
           any(sel == ".more:not(.range) > .pop" and "right: 0" in body for sel, body in outside))
+    cm = user(dash("Cm", panel_extra='').replace('sql = "SELECT 1 AS one"', 'sql = "SELECT 1 AS one -- trailing comment"'))
+    pcm = serve.panel_columns(db, cm)
+    check("Reference: a panel whose SQL ends in a line comment is still planned (the wrapper puts the closing bracket on a new line)", pcm["errors"] == [] and "one" in pcm["columns"], pcm["errors"])
+    os.environ["TRACKER_DASHBOARDS"] = os.path.join(tmp, "none.toml")
+    # UR-5.1 the design scale audit. Heights get the same treatment as spacing and type, with a short list of exceptions and the reason for each.
+    SPACE_OK = re.compile(r"^(0|auto|var\(--(sp-[1-7]|control-px|field-px|gap-card)\))$")
+    HEIGHT_OK = re.compile(r"^(0|auto|none|100%|100vh|1px|1\.45em|var\(--control-h\))$")
+    HEIGHT_EXCEPTIONS = {
+        (".wrap", "max-height"): "480px: the scroll area of a long table",
+        ("details.guide pre", "max-height"): "360px: the scroll area of the schema guide",
+        (".sbar", "height"): "4px: the thickness of a share bar",
+        (".chart svg", "height"): "220px: the height of every chart",
+        (".chart-ph", "height"): "220px: the placeholder for a chart",
+        (".chart .lg svg", "height"): "10px: a line legend icon",
+        (".sw", "height"): "10px: a legend swatch",
+        (".e3d-leg canvas", "height"): "10px: the color strip of the 3D legend",
+        (".e3d-canvas", "height"): "520px: the 3D canvas",
+        ("textarea", "height"): "120px: the SQL box",
+        (".sr", "height"): "1px: text only for screen readers",
+        (".navhead", "height"): "1px: a heading only for screen readers in the top bar",
+    }
+    def css_audit(text):
+        found = []
+        for m in re.finditer(r"([^{}@]+)\{([^{}]*)\}", text):
+            sel, body = m.group(1).strip(), m.group(2)
+            if sel == ":root":
+                continue
+            for prop, val in re.findall(r"(?<![\w-])(font-size|(?:padding|margin|gap|row-gap|column-gap)(?:-(?:top|right|bottom|left))?|(?:min-|max-)?height):\s*([^;]+)", body):
+                v = val.strip()
+                if prop == "font-size":
+                    ok = re.fullmatch(r"var\(--fs-(page|section|card|body|label|small|number)\)", v)
+                elif prop.endswith("height"):
+                    ok = HEIGHT_OK.match(v) or (sel, prop) in HEIGHT_EXCEPTIONS
+                else:
+                    ok = all(SPACE_OK.match(t) for t in v.split())
+                if not ok:
+                    found.append((sel, prop, v))
+            if re.search(r"(?<![\w-])font:[^;]*\d+px", body):
+                found.append((sel, "font", "a raw size in the shorthand"))
+        return found
+    css_only = css.split("<style>", 1)[1]
+    check("UR-5.1: no height, padding, margin, gap or font-size is off the scale", css_audit(css_only) == [], css_audit(css_only))
+    check("UR-5.2: the page column can shrink on a narrow screen (a plain 1fr let wide tables stretch the whole page)",
+          re.search(r"@media \(max-width: 899px\) \{\s*\.app \{ grid-template-columns: minmax\(0, 1fr\); \}", css_only) is not None)
+    check("UR-5.1: every height exception is still used (no stale entries)", all(re.search(re.escape(sel) + r"\s*\{[^}]*" + prop + r":", css_only) for sel, prop in HEIGHT_EXCEPTIONS), "")
+    for label, extra, want in (("a 30px height", ".x { height: 30px; }", (".x", "height")), ("a 5px padding", ".x { padding: 0 5px; }", (".x", "padding")),
+                               ("a 15px font", ".x { font-size: 15px; }", (".x", "font-size")), ("a 7px gap", ".x { gap: 7px 8px; }", (".x", "gap")),
+                               ("a 3px margin", ".x { margin-top: 3px; }", (".x", "margin-top")), ("a raw size in font:", ".x { font: 14px/1.4 serif; }", (".x", "font"))):
+        got = css_audit(css_only + "\n" + extra)
+        check("UR-5.1: the audit catches %s" % label, any(g[:2] == want for g in got), got)
     check("UR-1.5: page, section and card headings use their role sizes",
           "var(--fs-page)" in h.get("h1", "") and "var(--fs-section)" in h.get("h2", h.get("h2, h3", "")) or "var(--fs-section)" in h.get("h2, h3", ""), h.get("h1"))
     nonring = [sel for sel, body in outside if re.search(r"outline:\s*none", body) and 'tabindex="-1"' not in sel]
@@ -630,7 +685,7 @@ eq("no NaN anywhere", [fmtNum(NaN), fmtNum(Infinity), fmtDur(NaN), fmtChg(NaN, 1
           and [by_name("Projects", t).get("width") for t in titles_of("Projects")] == ["half", "half", None]
           and by_name("Activities", "Session start overhead (estimate)").get("hidden") is True, "")
     check("UR-4.5: Work has a section for the two labeling tables, and By subagent type is a share with tokens",
-          all(by_name("Activities", t).get("section") == "How steps were labeled" for t in ("Reasoning by group", "How steps were labeled"))
+          all(by_name("Activities", t).get("section") == "Labeling" for t in ("Reasoning by group", "How steps were labeled"))
           and by_name("Subagents", "By subagent type")["kind"] == "share", "")
     close = lambda a, b: abs(a - b) < 1e-6 * max(1, abs(b))
     for label, qs in (("defaults", {}), ("model=demo-model-a", {"model": ["demo-model-a"]}), ("project=/work/demo", {"project": ["/work/demo"]})):

@@ -96,13 +96,12 @@ details > summary { list-style: none; }
 details > summary::-webkit-details-marker { display: none; }
 details[open] > summary { border-color: var(--accent); color: var(--accent); }
 .pop { position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; width: 280px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--sp-3) var(--sp-4); box-shadow: 0 4px 16px rgba(0, 0, 0, .18); display: flex; flex-direction: column; gap: var(--sp-2); }
-.summary { display: flex; gap: var(--sp-4); align-items: baseline; margin-top: var(--sp-3); color: var(--text-muted); font-size: var(--fs-label); min-height: 20px; }
 .grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--gap-card); align-items: stretch; }
 .w-full { grid-column: span 6; } .w-half { grid-column: span 3; } .w-third { grid-column: span 2; }
 @media (max-width: 1399px) { .w-third { grid-column: span 3; } }
 @media (max-width: 1099px) { .w-half, .w-third { grid-column: span 6; } }
 @media (max-width: 899px) {
-  .app { grid-template-columns: 1fr; }
+  .app { grid-template-columns: minmax(0, 1fr); }
   .side { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1); padding: var(--sp-2) var(--sp-3); }
   .navgroup, .navlist { display: flex; flex-wrap: wrap; gap: var(--sp-1); }
   .navgroup + .navgroup { margin-top: 0; }
@@ -399,6 +398,13 @@ function rangeFor(S, today) {
   if (S.period === "custom") return { start: S.start, end: S.end };
   const y = today.getFullYear(), m = today.getMonth(), d = today.getDate();
   return { start: ymd(new Date(y, m, d - (+S.period - 1))), end: ymd(new Date(y, m, d)) };
+}
+// The dates the custom range opens with: the range it is given, else the one for the period, else the last 30 days. A period that has no dates
+// of its own (All time, or Compare's previous period when none is given) never produces broken dates.
+function openRange(s, today, given) {
+  const ok = r => r && isDate(r.start) && isDate(r.end);
+  const r = ok(given) ? given : (s.period === "all" || s.period === "previous") ? null : rangeFor(s, today);
+  return ok(r) ? r : rangeFor({ period: "30" }, today);
 }
 // The period before: the same number of local calendar days, ending the day before start. All time has none.
 function previousRange(r) {
@@ -954,7 +960,7 @@ function rangeControl(s, o) {
   const det = el("details", "more range"), sum = el("summary", ""), pop = el("div", "pop rangepop"), presets = el("div", "presets");
   const from = el("input"), to = el("input"), msg = el("span", "note msg", ""), apply = el("button", "btn primary", "Apply");
   const id = o.id, extra = () => (o.extra ? o.extra() : []);
-  from.type = to.type = "date"; msg.id = id + "-msg"; msg.hidden = true; from.setAttribute("aria-describedby", msg.id); to.setAttribute("aria-describedby", msg.id);
+  from.type = to.type = "date"; msg.id = id + "-msg"; msg.hidden = true; msg.setAttribute("role", "alert"); from.setAttribute("aria-describedby", msg.id); to.setAttribute("aria-describedby", msg.id);
   apply.type = "button";
   const describe = () => {
     const own = o.describe && o.describe();
@@ -974,6 +980,7 @@ function rangeControl(s, o) {
   }
   function close() { det.open = false; sum.focus(); paint(); }
   det.refresh = paint;
+  [from, to].forEach(i => i.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); apply.click(); } }));
   apply.onclick = () => {
     const a = from.value, b = to.value, good = isDate(a) && isDate(b) && a <= b;
     from.setAttribute("aria-invalid", String(!good)); to.setAttribute("aria-invalid", String(!good));
@@ -983,7 +990,7 @@ function rangeControl(s, o) {
   };
   det.addEventListener("toggle", () => {
     if (!det.open) return;
-    const r = rangeFor(s, new Date()) || rangeFor({ period: "30" }, new Date());
+    const r = openRange(s, new Date(), o.range ? o.range() : null);
     from.value = r.start; to.value = r.end; msg.hidden = true; from.removeAttribute("aria-invalid"); to.removeAttribute("aria-invalid");
   });
   det.addEventListener("keydown", e => { if (e.key === "Escape" && det.open) { e.stopPropagation(); close(); } });
@@ -1005,7 +1012,7 @@ function buildFilters() {
     chips.replaceChildren(...list.map(c => {
       const b = el("button", "btn chip", c.name + ": " + c.text + " \u00d7"); b.type = "button";
       b.setAttribute("aria-label", "Clear " + c.name + ": " + c.text);
-      b.onclick = () => { const d = defs.find(x => x.key === c.key); if (c.key in S && c.key !== "extra") S[c.key] = d.def; else S.extra[c.key] = d.def; inputs.get(c.key).value = d.def; refresh(); };
+      b.onclick = () => { const d = defs.find(x => x.key === c.key); if (c.key in S && c.key !== "extra") S[c.key] = d.def; else S.extra[c.key] = d.def; inputs.get(c.key).value = d.def; refresh(); inputs.get(c.key).focus(); };
       return b;
     }), ...(list.length || S.period !== DEFAULTS.period ? [reset] : []));
   };
@@ -1543,10 +1550,10 @@ const GLOSSARY = {
   est_tokens: ["Tokens", "Estimate of the file in tokens: characters divided by 4."],
   part: ["Tokens", "Which kind of token: input, output, cache read or cache write."],
   label_input: ["Tokens", "Input of a step: the new context since the step before."],
-  label_output: ["Tokens", "Output of a step, reasoning included."],
-  label_reasoning: ["Tokens", "The part of a step's output spent on reasoning, where the log says so."],
+  label_output: ["Tokens", "Output of a step without its reasoning, which is counted in Reasoning."],
+  label_reasoning: ["Tokens", "The part of a step's output spent on reasoning, where the log says so. It is shown apart from Output."],
   label_cached: ["Tokens", "Replayed context of a step: its cache reads."],
-  reasoning_share: ["Tokens", "Reasoning divided by output, over the steps where reasoning is known."],
+  reasoning_share: ["Tokens", "Reasoning divided by reasoning plus output, over the steps where reasoning is known."],
   steps_reasoning_unknown: ["Tokens", "Steps whose log does not say how much of the output was reasoning."],
   first_step_input: ["Tokens", "Input of the first step of each session, added up: what a session starts with."],
   est_rules_and_prompt: ["Tokens", "Estimate of the first step's input that came from instruction files and your prompt: the first step's input minus the listings."],
@@ -1668,7 +1675,7 @@ function showReference() {
   };
   search.oninput = filter;
   fill();
-  fetch("/api/columns").then(r => r.json()).then(c => { if (c.error) throw new Error(c.error); where.clear(); Object.entries(c.columns).forEach(([k, v]) => where.set(k, v)); fill(); filter(); })
+  fetch("/api/columns").then(r => r.json()).then(c => { if (c.error) throw new Error(c.error); where.clear(); Object.entries(c.columns).forEach(([k, v]) => where.set(k, v)); fill(); filter(); if ((c.errors || []).length) body.prepend(el("p", "note", c.errors.length + (c.errors.length === 1 ? " panel" : " panels") + " could not be listed, so some Shown on cells are blank: " + c.errors[0])); })
     .catch(e => { const old = /not found/i.test(e.message || ""); body.prepend(el("p", "note", old ? "The Shown on column needs a newer server. Restart the tracker server and reload this page." : "Could not load where each column is shown: " + (e.message || e))); });
   return showView("Reference", el("div", "row", search), body);
 }
@@ -1845,7 +1852,7 @@ function showCompare(q) {
   const rcs = [];
   function side(tag, key) {
     const s = C[key], id = "cmp-" + key, row = el("div", "fbar-main");
-    const rc = rangeControl(s, { id, onchange: () => refresh(true),
+    const rc = rangeControl(s, { id, onchange: () => refresh(true), range: () => sideRange(s, key === "a" ? C.b : C.a),
       extra: key === "a" ? () => [["previous", prevLabelText()]] : null,
       describe: () => { const r = sideRange(s, key === "a" ? C.b : C.a); return s.period === "previous" ? prevLabelText() + (r ? ", " + fmtDay(r.start) + " to " + fmtDay(r.end) : "") : null; } });
     // describe returns null for a normal period, so fall back to the default text.

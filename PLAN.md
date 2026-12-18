@@ -735,7 +735,7 @@ Plain and familiar: the tool should get out of the way of the task.
   - Content is at most 1600 px wide.
   - At 1400 px and wider, `third` panels are one third wide. From 1100 to 1399 px, `third` and `half` panels are both half width. Under 1100 px, every panel is full width. Under 900 px, the sidebar becomes a top bar of wrapping links.
   - Tables scroll inside their panel, never the whole page. The layout must work at 200% zoom on a 1280 px screen.
-- Left to the implementer: exact hex values (within the contrast test), sidebar width, the tick algorithm, tooltip placement, skeleton shapes, and empty-state hint wording (within the rules above). No icons: text labels only.
+- Left to the implementer: exact hex values (within the contrast test), sidebar width, the tick algorithm, tooltip placement, skeleton shapes, and empty-state hint wording (within the rules above). No icons: text labels only. (Phase 7 overrides this: the sidebar has icons, and the type sizes, spacing and card gap follow the Phase 7 design system. Where the two phases disagree, Phase 7 wins.)
 
 #### Compare page spec
 Question: how did two periods, or two setups, differ in time, tokens, and activity?
@@ -940,6 +940,11 @@ Skipped on purpose: screenshots in the docs, syntax highlighting, tuning for for
 
   Then the final review and a commit.
 
+##### Final review of Phase 7 (fresh reviewer, whole branch)
+- Fixed, each with a check: opening Compare's side A popover while A is "Previous period" prefilled broken dates (`openRange`, node tests); a panel whose SQL ends in a `--` comment broke the Reference column listing (test with such a panel); Enter in a custom date field now applies it and the validation message is announced (`role="alert"`); clearing a chip returns focus to its control; the Reference page says when a panel could not be listed; the Output and Reasoning definitions now say Output excludes reasoning; Instruction files averages each file once per session; the duplicate heading on Work is gone (the section is now called Labeling).
+- Rulings: `details > summary` styling the schema guide as a button is intended (UR-1.2). Labels in Explore 3D may sit up to 64 px from their cell, sideways only, so they never move beside another row; the test was updated to say so. Panels on Projects and Models ignore `:model` as before.
+- Deferred minors: the Compare grid has a fixed six columns, so extra variables from a user file would misalign it (not verified; checked at 390 wide with the shipped variables only); no browser test drives the popover, chips and Compare end to end (the pure helpers are tested, the rest was driven by hand).
+
 #### Risks
 - Overview speed: about 10 window-function queries per load. UI-2.4 measures it; a fix comes later only if the user asks.
 - The JS has no automated tests beyond the format cases. The renderers stay small, and every phase ends with a human look.
@@ -981,7 +986,7 @@ The shipped panels show one dimension at a time. Explore 3D lets the user pick a
   Then the phase review and a commit.
 
 ### Phase 7: UI reorganization
-Status: in progress on branch `tracker-ui-layout`. This section is the live tracker.
+Status: built and reviewed on branch `tracker-ui-layout`. Waiting for the user to run `test_serve.py` after a restart, and to merge.
 
 #### Intent and why
 Pages read as flat grids with drifting sizes. Each page now leads with key figures, then what changed, then detail, with links between pages, on one design system. Tokens and "loaded and used" come first, time second. Phase 6 anti-goals stand: facts only, no "keep" or "remove" hints.
@@ -1183,10 +1188,10 @@ Snippets for `browser_evaluate` (each must return `[]`):
 - [x] UR-4.8 (built early, at the user's request) Reference page: a `GLOSSARY` of about 70 column definitions in `index.html`, a Filters and options table (with the pages that use each filter), a Pages list, and a search box. `serve.panel_columns` plans every visible panel with `LIMIT 0`, and `GET /api/columns` fills the "Shown on" column. Every column header, tile label and share header now shows its definition on hover. Check: `test_ui.py` fails if a visible panel shows a column with no definition (so UR-3 and UR-4 must add definitions for each new column), or if a definition is for a column nobody shows; every filter variable is described; `test_serve.py` checks the endpoint (run by the user after a restart).
 
 ##### UR-5: audit and docs
-- [ ] UR-5.1 CSS audit test: fails on any height, padding, margin, gap, or font-size off the scale. Exceptions, each with a reason: chart 220, canvas 520, sidebar 220, drawer 720, breakpoints, borders of 1 and 2px. Check: it passes, and it fails on a copy with an injected 30px.
-- [ ] UR-5.2 Snippets A to D on every page at 1440 x 900 and 390 x 844, light and dark; no horizontal scroll. Record the results.
-- [ ] UR-5.3 Docs: README Dashboard section, `dashboards.toml` comments, this plan's overrides. Check: `test_query.py` passes; no dashes; no home paths.
-- [ ] UR-5.4 Final checkpoint: `test_serve.py` (run by the user), and every id in `/tmp/ur-list-before.json` is still listed. Then the final review and a commit.
+- [x] UR-5.1 (`css_audit` in `test_ui.py` fails on any font-size, padding, margin, gap, height, min-height or max-height off the scale; 12 height exceptions are listed with a reason and a test fails on a stale one; it catches an injected 30px height, 5px padding, 15px font, 7px gap, 3px margin and a raw size in `font:`; the unused `.summary` rule was removed) CSS audit test: fails on any height, padding, margin, gap, or font-size off the scale. Exceptions, each with a reason: chart 220, canvas 520, sidebar 220, drawer 720, breakpoints, borders of 1 and 2px. Check: it passes, and it fails on a copy with an injected 30px.
+- [x] UR-5.2 (snippets A to D on 12 pages at 1440 x 900 and 390 x 844, in dark and light, with `section` and `link` fed to the browser because the demo server is old: A, B and D were clean everywhere; C was clean on every single-row bar and flags Compare only because its two rows (A and B) sit at different tops by design; Reference overflowed the page by 188 px at 390 wide, fixed by letting the page column shrink (`minmax(0, 1fr)`), then no page overflowed at 390, 600 or 820) Snippets A to D on every page at 1440 x 900 and 390 x 844, light and dark; no horizontal scroll. Record the results.
+- [x] UR-5.3 (README Dashboard section rewritten for the new pages, shell, sections and links; `dashboards.toml` header comments cover `section`, `link`, `_share` and the glossary rule; Phase 6 "No icons" now says Phase 7 overrides it; no dashes and no home paths) Docs: README Dashboard section, `dashboards.toml` comments, this plan's overrides. Check: `test_query.py` passes; no dashes; no home paths.
+- [x] UR-5.4 (the final review by a fresh Sonnet 5.5 reviewer found no Critical defect and 12 findings; every panel id from before is still listed, and 8 are new. `test_serve.py` still has to be run by the user after a server restart.) Final checkpoint: `test_serve.py` (run by the user), and every id in `/tmp/ur-list-before.json` is still listed. Then the final review and a commit.
 
 #### Risks
 - Overview gains four requests, one of them `{steps}` (2.4 s on the Work page with real data). UR-3.5 measures it.
