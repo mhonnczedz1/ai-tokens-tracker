@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local usage tracker for Claude Code transcripts. Commands: import, report, serve, query, schema, classify."""
+"""Local usage tracker for Claude Code, Gemini CLI, and Antigravity transcripts. Commands: import, report, serve, query, schema, classify."""
 import sys
 
 
@@ -26,9 +26,21 @@ DURATION = {"active", "agent"}
 
 
 def paths():
-    home = os.path.expanduser("~/.claude")
-    return (os.environ.get("TRACKER_DB") or os.path.join(home, "tracker", "tracker.db"),
-            os.environ.get("TRACKER_SOURCE") or os.path.join(home, "projects"))
+    claude_home = os.path.expanduser("~/.claude")
+    gemini_home = os.path.expanduser("~/.gemini")
+    db = os.environ.get("TRACKER_DB") or os.path.join(claude_home, "tracker", "tracker.db")
+    env_src = os.environ.get("TRACKER_SOURCE")
+    env_claude = os.environ.get("TRACKER_CLAUDE_SOURCE")
+    env_gemini = os.environ.get("TRACKER_GEMINI_SOURCE")
+    env_agy = os.environ.get("TRACKER_ANTIGRAVITY_SOURCE")
+    if env_src and not (env_claude or env_gemini or env_agy):
+        return db, env_src
+    sources = {
+        "claude": env_claude or env_src or os.path.join(claude_home, "projects"),
+        "gemini": env_gemini or os.path.join(gemini_home, "tmp"),
+        "antigravity": env_agy or os.path.join(gemini_home, "antigravity-cli"),
+    }
+    return db, sources
 
 
 def dur(s):
@@ -60,7 +72,7 @@ def query_command(a, db, source):
         return cli_query.main(db, cfg, **args)
     if a.no_import:
         try:
-            ok = os.path.exists(db) and sqlite3.connect(db).execute("PRAGMA user_version").fetchone()[0] >= 2
+            ok = os.path.exists(db) and sqlite3.connect(db).execute("PRAGMA user_version").fetchone()[0] >= 4
         except sqlite3.Error:
             ok = False
         if not ok:
@@ -70,7 +82,7 @@ def query_command(a, db, source):
     try:
         fresh = not os.path.exists(db)
         conn = ingest.connect(db)
-        pending = sum(1 for p, _, _ in ingest.discover(source) if not conn.execute("SELECT 1 FROM files WHERE path=?", (str(p),)).fetchone())
+        pending = sum(1 for item in ingest.discover_sources(source) if not conn.execute("SELECT 1 FROM files WHERE path=?", (str(item[1]),)).fetchone())
         slow = fresh or pending > 50
         t0 = time.time()
         if slow:
@@ -106,6 +118,7 @@ def main(argv=None):
     r = sub.add_parser("report", help="print usage tables (runs an import first)")
     r.add_argument("--since", default="all", choices=["7d", "30d", "all"])
     r.add_argument("--project", help="project path or its last component")
+    r.add_argument("--source", default="all", choices=["all", "claude", "gemini", "antigravity"], help="tool source filter")
     r.add_argument("--idle", type=int, default=300, help="idle cutoff in seconds for active time")
     sub.add_parser("classify", help="reclassify every turn into a work type from work_types.toml")
     v = sub.add_parser("serve", help="open the local dashboard (runs an import first)")
@@ -149,7 +162,7 @@ def main(argv=None):
         if types:
             print("skipped by type: " + ", ".join("%s %d" % t for t in types.most_common()))
         old = conn.execute("SELECT COUNT(DISTINCT f.path) FROM files f JOIN tool_calls t ON t.src = f.path WHERE f.missing = 0"
-                           " AND t.name = 'Bash' AND t.bash_cmd IS NULL AND t.bash_head IS NOT NULL").fetchone()[0]
+                           " AND t.name IN ('Bash', 'run_command', 'run_shell_command') AND t.bash_cmd IS NULL AND t.bash_head IS NOT NULL").fetchone()[0]
         if old:
             print("%d transcripts were read before reasoning tokens and Bash subcommands were captured; run `tracker import --full` once" % old)
     elif a.cmd == "classify":
@@ -159,7 +172,8 @@ def main(argv=None):
         import serve
         serve.run(db, a.port, not a.no_open)
     else:
-        print("\n".join(table(*s) for s in queries.report(conn, a.since, a.project, a.idle)))
+        src_filter = None if a.source == "all" else a.source
+        print("\n".join(table(*s) for s in queries.report(conn, a.since, a.project, a.idle, source=src_filter)))
 
 
 if __name__ == "__main__":

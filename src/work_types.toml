@@ -37,13 +37,13 @@ skills = ["*review*"]
 
 [[types]]
 name = "MCP calls"
-tools = ["mcp__*"]
+tools = ["mcp__*", "*__*"]
 
 [[types]]
 name = "research"
-only_tools = ["Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "ToolSearch"]
+only_tools = ["Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "ToolSearch", "read_file", "read_many_files", "grep_search", "glob", "list_directory", "web_fetch", "google_web_search", "search_web", "get_internal_docs"]
 
 # After research, so Bash plus reading and searching lands here.
 [[types]]
 name = "shell and ops"
-tools = ["Bash"]
+tools = ["Bash", "run_command", "run_shell_command"]

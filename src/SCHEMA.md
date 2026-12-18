@@ -5,7 +5,7 @@ Output is a JSON array of objects (errors: `{"error": ...}`, exit 1). Read-only,
 Add `--no-import` to skip the import of new transcript lines. Facts only: tokens, time, counts. No cost, no ranking.
 
 ## Tables (ts and *_at are Unix seconds, UTC; tokens are counts)
-- sessions: session_id, project, started_at, ended_at, version, n_prompts (human prompts).
+- sessions: session_id, source (claude, gemini, antigravity), project, started_at, ended_at, version, n_prompts (human prompts).
 - messages: one row per model response (message_id). session_id, agent_id (set for subagents), is_sidechain,
   ts, model, input_tokens (excludes cache reads and writes), output_tokens, thinking_tokens (part of output_tokens),
   cache_read_tokens, cache_write_tokens, effort, version. Total input = input + cache_read + cache_write.
@@ -15,7 +15,7 @@ Add `--no-import` to skip the import of new transcript lines. Facts only: tokens
 - agents: agent_id, session_id, agent_type, model, effort, spawn_depth.
 - activity: session_id, agent_id, ts, kind (prompt or other). The source of all time numbers.
 - context_items: what a session listed at start: session_id, kind (skill, tool, instructions), name, sha1, chars.
-- files: one row per transcript read (path, size, missing = 1 when Claude Code deleted it; rows are kept).
+- files: one row per transcript read (path, size, mtime, missing = 1 when deleted; rows are kept).
 
 ## Derived tables and views
 - session_setup: one row per session. setup_id (same id = same skills, MCP servers, instruction files, model,
@@ -42,7 +42,7 @@ Add `--no-import` to skip the import of new transcript lines. Facts only: tokens
   `{filter}` (CTE f: filtered sessions, drops NULL projects), or `{steps}` (CTE st: activity, basis, agent_s per counted gap).
 - Project: the session's launch directory, worktrees folded into their repo root; NULL means none.
   Panels show the last path component (two when ambiguous); sessions.project holds the full path.
-- Variables (given with --var name=value, default all, work in --sql and --panel): project (path or last component),
+- Variables (given with --var name=value, default all, work in --sql and --panel): source (claude, gemini, antigravity), project (path or last component),
   model, since (whole days such as 7, or all; 7d also works), start and end (local dates YYYY-MM-DD, both inclusive),
   session and setup (an id of letters, digits, and - _ . :), idle (whole seconds, default 300). In SQL they are named parameters such as `:project`.
   A repeated --var: the last wins. A panel that does not use a variable ignores it. Bad ids or values give an error naming the valid form.

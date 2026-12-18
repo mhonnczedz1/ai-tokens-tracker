@@ -28,6 +28,17 @@
 #   share    leading text columns (joined with " / " as the label), then number columns.
 # A var's options_sql may return two columns: the value and its label.
 
+[vars.source]
+label = "Tool"
+default = "all"
+options_sql = """SELECT DISTINCT COALESCE(source, 'claude') AS source,
+  CASE COALESCE(source, 'claude')
+    WHEN 'claude' THEN 'Claude Code'
+    WHEN 'gemini' THEN 'Gemini CLI'
+    WHEN 'antigravity' THEN 'Antigravity'
+    ELSE source END AS label
+  FROM sessions WHERE project IS NOT NULL ORDER BY 1"""
+
 [vars.project]
 label = "Project"
 default = "all"
@@ -137,6 +148,18 @@ sql = """{sessions} SELECT project, SUM(i + o + cr + cw) AS tokens, SUM(agent_s)
   GROUP BY project ORDER BY SUM(i + o + cr + cw) DESC, SUM(agent_s) DESC, project"""
 
 [[dashboards.panels]]
+title = "Sources"
+section = "Tokens"
+link = "Sources"
+kind = "share"
+width = "full"
+pct = ["tokens", "agent_s"]
+sql = """{sessions} SELECT CASE source WHEN 'claude' THEN 'Claude Code' WHEN 'gemini' THEN 'Gemini CLI' WHEN 'antigravity' THEN 'Antigravity' ELSE source END AS source,
+  SUM(i + o + cr + cw) AS tokens, SUM(agent_s) AS agent_s, SUM(active_s) AS active_s
+  FROM s WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.session_id AND m.model = :model))
+  GROUP BY source ORDER BY SUM(i + o + cr + cw) DESC, SUM(agent_s) DESC, 1"""
+
+[[dashboards.panels]]
 title = "Time per day"
 section = "Time and work"
 kind = "trend"
@@ -209,9 +232,9 @@ link = "Tools and skills"
 kind = "share"
 width = "third"
 pct = ["uses"]
-sql = """{filter} SELECT skill, COUNT(*) AS uses, COUNT(DISTINCT session_id) AS sessions
-  FROM skill_uses_shown JOIN f USING (session_id)
-  WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model))
+sql = """{filter}, fm AS MATERIALIZED (SELECT session_id FROM f WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model)))
+  SELECT skill, COUNT(*) AS uses, COUNT(DISTINCT session_id) AS sessions
+  FROM skill_uses_shown WHERE session_id IN (SELECT session_id FROM fm)
   GROUP BY skill ORDER BY COUNT(*) DESC, skill"""
 
 [[dashboards.panels]]
@@ -221,10 +244,10 @@ link = "Tools and skills"
 kind = "share"
 width = "third"
 pct = ["calls"]
-sql = """{filter} SELECT mcp_server AS server, COUNT(*) AS calls, SUM(COALESCE(is_error, 0)) AS errors,
+sql = """{filter}, fm AS MATERIALIZED (SELECT session_id FROM f WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model)))
+  SELECT mcp_server AS server, COUNT(*) AS calls, SUM(COALESCE(is_error, 0)) AS errors,
   COUNT(DISTINCT session_id) AS sessions
-  FROM tool_calls JOIN f USING (session_id) WHERE kind = 'mcp'
-  AND (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model))
+  FROM tool_calls WHERE kind = 'mcp' AND session_id IN (SELECT session_id FROM fm)
   GROUP BY mcp_server ORDER BY COUNT(*) DESC, mcp_server"""
 
 [[dashboards.panels]]
@@ -234,9 +257,9 @@ link = "Tools and skills"
 kind = "share"
 width = "third"
 pct = ["calls"]
-sql = """{filter} SELECT name AS tool, COUNT(*) AS calls, SUM(COALESCE(is_error, 0)) AS errors
-  FROM tool_calls JOIN f USING (session_id)
-  WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model))
+sql = """{filter}, fm AS MATERIALIZED (SELECT session_id FROM f WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model)))
+  SELECT name AS tool, COUNT(*) AS calls, SUM(COALESCE(is_error, 0)) AS errors
+  FROM tool_calls WHERE session_id IN (SELECT session_id FROM fm)
   GROUP BY name ORDER BY COUNT(*) DESC, name"""
 
 [[dashboards.panels]]
@@ -467,6 +490,40 @@ sql = """{filter}, tcm AS (SELECT message_id, COUNT(*) n, SUM(kind = 'mcp') mcp 
   WHERE (:model IS NULL OR m.model = :model) GROUP BY m.model ORDER BY SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens) DESC"""
 
 [[dashboards]]
+name = "Sources"
+
+[[dashboards.panels]]
+title = "Share by source"
+kind = "share"
+width = "half"
+pct = ["agent_s", "active_s", "tokens"]
+sql = """{sessions} SELECT CASE source WHEN 'claude' THEN 'Claude Code' WHEN 'gemini' THEN 'Gemini CLI' WHEN 'antigravity' THEN 'Antigravity' ELSE source END AS source,
+  SUM(agent_s) AS agent_s, SUM(active_s) AS active_s, SUM(i + o + cr + cw) AS tokens
+  FROM s WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.session_id AND m.model = :model))
+  GROUP BY source ORDER BY SUM(agent_s) DESC, 1"""
+
+[[dashboards.panels]]
+title = "Tokens per day by source"
+kind = "stacked"
+width = "half"
+help = "Each session counts on the day it started."
+sql = """{sessions} SELECT date(started_at, 'unixepoch', 'localtime') AS day_local,
+  CASE source WHEN 'claude' THEN 'Claude Code' WHEN 'gemini' THEN 'Gemini CLI' WHEN 'antigravity' THEN 'Antigravity' ELSE source END AS series,
+  SUM(i + o + cr + cw) AS tokens
+  FROM s WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.session_id AND m.model = :model))
+  GROUP BY day_local, source ORDER BY day_local, 2"""
+
+[[dashboards.panels]]
+title = "By source"
+kind = "table"
+sql = """{sessions} SELECT CASE source WHEN 'claude' THEN 'Claude Code' WHEN 'gemini' THEN 'Gemini CLI' WHEN 'antigravity' THEN 'Antigravity' ELSE source END AS source,
+  COUNT(*) AS sessions, SUM(prompts) AS prompts, SUM(active_s) AS active_s,
+  SUM(agent_s) AS agent_s, SUM(i) AS input, SUM(o) AS output, SUM(cr) AS cache_read, SUM(cw) AS cache_write,
+  SUM(calls) AS tool_calls, SUM(mcp) AS mcp_calls, SUM(skills) AS skill_uses
+  FROM s WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.session_id AND m.model = :model))
+  GROUP BY source ORDER BY SUM(o) DESC"""
+
+[[dashboards]]
 name = "Tools and MCP"
 page = "Tools and skills"
 
@@ -616,7 +673,9 @@ name = "Sessions"
 [[dashboards.panels]]
 title = "Sessions"
 kind = "table"
-sql = """{sessions} SELECT s.session_id, datetime(s.started_at, 'unixepoch', 'localtime') AS started_local, s.project,
+sql = """{sessions} SELECT s.session_id, datetime(s.started_at, 'unixepoch', 'localtime') AS started_local,
+  CASE s.source WHEN 'claude' THEN 'Claude Code' WHEN 'gemini' THEN 'Gemini CLI' WHEN 'antigravity' THEN 'Antigravity' ELSE s.source END AS source,
+  s.project,
   ss.model AS main_model, s.prompts, s.agent_s, s.active_s, s.wall_s, s.i + s.o + s.cr + s.cw AS tokens, s.o AS output,
   s.calls AS tool_calls, s.mcp AS mcp_calls, s.skills AS skill_uses,
   (SELECT group_concat(work_type, ', ') FROM (SELECT DISTINCT work_type FROM turn_work w WHERE w.session_id = s.session_id ORDER BY work_type)) AS work_types
@@ -765,7 +824,8 @@ sql = """WITH g AS (SELECT kind, ts - LAG(ts) OVER w AS gap, SUM(kind = 'prompt'
   SELECT t.agent_s, t.active_s, tok.i + tok.o + tok.cr + tok.cw AS tokens, s.n_prompts AS prompts,
     COALESCE((SELECT MAX(ts) - MIN(ts) FROM activity WHERE session_id = :session), 0) AS wall_s,
     tok.i AS input, tok.o AS output, tok.cr AS cache_read, tok.cw AS cache_write, tc.n AS tool_calls, tc.mcp AS mcp_calls,
-    su.n AS skill_uses, s.project, datetime(s.started_at, 'unixepoch', 'localtime') AS started_local,
+    su.n AS skill_uses, CASE COALESCE(s.source, 'claude') WHEN 'claude' THEN 'Claude Code' WHEN 'gemini' THEN 'Gemini CLI' WHEN 'antigravity' THEN 'Antigravity' ELSE s.source END AS source,
+    s.project, datetime(s.started_at, 'unixepoch', 'localtime') AS started_local,
     ss.model AS main_model, ss.setup_id AS setup
   FROM sessions s CROSS JOIN t CROSS JOIN tok CROSS JOIN tc CROSS JOIN su LEFT JOIN session_setup ss ON ss.session_id = s.session_id
   WHERE s.session_id = :session"""

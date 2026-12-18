@@ -93,13 +93,16 @@ try:
         """A database as an older release left it: imported with today's code, then the newer parts removed."""
         c = ingest.connect(path)
         ingest.run(c, root)
-        for v in V3_VIEWS + (V2_VIEWS if version == 1 else ()):
-            c.execute("DROP VIEW " + v)
-        for tb in V3_TABLES + (V2_TABLES if version == 1 else ()):
-            c.execute("DROP TABLE " + tb)
-        c.execute("ALTER TABLE tool_calls DROP COLUMN bash_cmd")
-        if not half_done:
-            c.execute("ALTER TABLE messages DROP COLUMN thinking_tokens")
+        if version <= 2:
+            for v in V3_VIEWS + (V2_VIEWS if version == 1 else ()):
+                c.execute("DROP VIEW " + v)
+            for tb in V3_TABLES + (V2_TABLES if version == 1 else ()):
+                c.execute("DROP TABLE " + tb)
+            c.execute("ALTER TABLE tool_calls DROP COLUMN bash_cmd")
+            if not half_done:
+                c.execute("ALTER TABLE messages DROP COLUMN thinking_tokens")
+        if version <= 3:
+            c.execute("ALTER TABLE sessions DROP COLUMN source")
         c.execute("PRAGMA user_version = %d" % version)
         c.commit()
         c.close()
@@ -111,10 +114,11 @@ try:
     old.close()
     conn = ingest.connect(pv1)
     check("version 1 database upgrades in place, rows kept",
-          conn.execute("PRAGMA user_version").fetchone()[0] == 3 and conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == n_msgs
+          conn.execute("PRAGMA user_version").fetchone()[0] == 4 and conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == n_msgs
           and conn.execute("SELECT COUNT(*) FROM session_setup").fetchone()[0] == 0
           and conn.execute("SELECT COUNT(*) FROM messages WHERE thinking_tokens IS NOT NULL").fetchone()[0] == 0
           and conn.execute("SELECT COUNT(*) FROM tool_calls WHERE bash_cmd IS NOT NULL").fetchone()[0] == 0
+          and conn.execute("SELECT COUNT(*) FROM sessions WHERE source = 'claude'").fetchone()[0] == 3
           and conn.execute("SELECT COUNT(*) FROM step_work").fetchone()[0] == 0 and conn.execute("SELECT COUNT(*) FROM step_tokens").fetchone()[0] == 0)
     conn.close()
     for label, half in (("version 2", False), ("version 2 with thinking_tokens already added (half-done)", True)):
@@ -126,11 +130,21 @@ try:
         c = ingest.connect(p2)
         cols = lambda tb: [r[1] for r in c.execute("PRAGMA table_info(%s)" % tb)]
         check(label + " database upgrades in place, rows kept, new columns NULL",
-              c.execute("PRAGMA user_version").fetchone()[0] == 3 and keep == (c.execute("SELECT COUNT(*) FROM messages").fetchone()[0],
+              c.execute("PRAGMA user_version").fetchone()[0] == 4 and keep == (c.execute("SELECT COUNT(*) FROM messages").fetchone()[0],
               c.execute("SELECT COUNT(*) FROM tool_calls").fetchone()[0]) and cols("messages")[-1] == "thinking_tokens"
-              and cols("tool_calls")[-1] == "bash_cmd" and c.execute("SELECT COUNT(*) FROM tool_calls WHERE bash_cmd IS NOT NULL").fetchone()[0] == 0
+              and cols("tool_calls")[-1] == "bash_cmd" and cols("sessions")[-1] == "source"
+              and c.execute("SELECT COUNT(*) FROM sessions WHERE source = 'claude'").fetchone()[0] == 3
+              and c.execute("SELECT COUNT(*) FROM tool_calls WHERE bash_cmd IS NOT NULL").fetchone()[0] == 0
               and c.execute("SELECT COUNT(*) FROM session_setup").fetchone()[0] == 0, (keep, cols("messages")[-2:]))
         c.close()
+    pv3 = os.path.join(tmp, "v3.db")
+    old_db(pv3, 3)
+    c = ingest.connect(pv3)
+    check("version 3 database upgrades in place, backfills source to claude",
+          c.execute("PRAGMA user_version").fetchone()[0] == 4
+          and c.execute("SELECT COUNT(*) FROM sessions WHERE source = 'claude'").fetchone()[0] == 3
+          and c.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == n_msgs)
+    c.close()
     r = run("import")
     check("import after upgrade derives setups and classifies old data", r.returncode == 0, r.stderr)
     conn = sqlite3.connect(db)
@@ -252,12 +266,15 @@ try:
     c.close()
     c = ingest.connect(p1)
     check("a leftover table from a half-done migration still upgrades",
-          c.execute("PRAGMA user_version").fetchone()[0] == 3 and c.execute("SELECT COUNT(*) FROM setup_changes").fetchone()[0] == 0)
+          c.execute("PRAGMA user_version").fetchone()[0] == 4 and c.execute("SELECT COUNT(*) FROM setup_changes").fetchone()[0] == 0)
     c.close()
     pv2 = os.path.join(tmp, "v2.dbtemplate")
     old_db(pv2, 2)
+    pv3_tpl = os.path.join(tmp, "v3.dbtemplate")
+    old_db(pv3_tpl, 3)
     for label, make in (("fresh", lambda p: None), ("version 1", lambda p: v1_db(p).close()),
-                        ("version 2", lambda p: shutil.copy(pv2, p))):
+                        ("version 2", lambda p: shutil.copy(pv2, p)),
+                        ("version 3", lambda p: shutil.copy(pv3_tpl, p))):
         for rnd in range(8):  # one round can pass by luck, so repeat with 8 starters each
             path = os.path.join(tmp, "%s-race%d.db" % (label.replace(" ", ""), rnd))
             make(path)
@@ -274,9 +291,9 @@ try:
             ts = [threading.Thread(target=go) for _ in range(8)]
             [t.start() for t in ts]
             [t.join() for t in ts]
-            if results != [(3, 4)] * 8:
+            if results != [(4, 4)] * 8:
                 break
-        check("8 threads connecting at once to a %s database all succeed, 8 rounds" % label, results == [(3, 4)] * 8 and rnd == 7, results)
+        check("8 threads connecting at once to a %s database all succeed, 8 rounds" % label, results == [(4, 4)] * 8 and rnd == 7, results)
 finally:
     shutil.rmtree(tmp)
 fixtures.finish()

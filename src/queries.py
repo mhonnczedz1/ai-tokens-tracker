@@ -6,7 +6,8 @@ FILTER = """WITH f AS (SELECT * FROM sessions WHERE project IS NOT NULL
   AND (:since IS NULL OR started_at >= strftime('%s', 'now') - :since * 86400)
   AND (:start IS NULL OR started_at >= CAST(strftime('%s', :start, 'utc') AS INTEGER))
   AND (:end IS NULL OR started_at < COALESCE(CAST(strftime('%s', :end, '+1 day', 'utc') AS INTEGER), 9223372036854775807))
-  AND (:project IS NULL OR project = :project OR project LIKE '%/' || :project))"""
+  AND (:project IS NULL OR project = :project OR project LIKE '%/' || :project)
+  AND (:source IS NULL OR COALESCE(source, 'claude') = :source))"""
 
 # One row per session: wall, active, and agent seconds plus token, tool, and skill totals.
 SESSIONS = FILTER + """,
@@ -22,7 +23,7 @@ tok AS (SELECT session_id, SUM(input_tokens) i, SUM(output_tokens) o, SUM(cache_
   SUM(cache_write_tokens) cw FROM messages GROUP BY session_id),
 tc AS (SELECT session_id, COUNT(*) n, SUM(kind = 'mcp') mcp FROM tool_calls GROUP BY session_id),
 su AS (SELECT session_id, COUNT(*) n FROM skill_uses_shown GROUP BY session_id),
-s AS (SELECT f.session_id, f.project, f.started_at, f.n_prompts AS prompts,
+s AS (SELECT f.session_id, COALESCE(f.source, 'claude') AS source, f.project, f.started_at, f.n_prompts AS prompts,
   COALESCE(wall_s, 0) AS wall_s, COALESCE(active_s, 0) AS active_s, COALESCE(agent_s, 0) AS agent_s,
   COALESCE(i, 0) AS i, COALESCE(o, 0) AS o, COALESCE(cr, 0) AS cr, COALESCE(cw, 0) AS cw,
   COALESCE(tc.n, 0) AS calls, COALESCE(mcp, 0) AS mcp, COALESCE(su.n, 0) AS skills
@@ -31,11 +32,11 @@ s AS (SELECT f.session_id, f.project, f.started_at, f.n_prompts AS prompts,
 
 # One row per counted agent-time gap, attributed to the step active at the end of the gap.
 STEPS = FILTER + """,
-fm AS (SELECT session_id FROM f WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model))),
+fm AS MATERIALIZED (SELECT session_id FROM f WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model))),
 sg AS (SELECT session_id, ts, kind, ts - LAG(ts) OVER w AS gap, MAX(CASE WHEN kind = 'prompt' THEN ts END) OVER w AS turn_start
   FROM activity WHERE session_id IN (SELECT session_id FROM fm)
   WINDOW w AS (PARTITION BY session_id ORDER BY ts, rowid ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)),
-so AS (SELECT session_id, gap, (SELECT sw.message_id FROM step_work sw WHERE sw.session_id = sg.session_id AND sw.turn_start = sg.turn_start
+so AS MATERIALIZED (SELECT session_id, gap, (SELECT sw.message_id FROM step_work sw WHERE sw.session_id = sg.session_id AND sw.turn_start = sg.turn_start
     AND sw.ts <= sg.ts ORDER BY sw.ts DESC, sw.message_id DESC LIMIT 1) AS owner
   FROM sg WHERE turn_start IS NOT NULL AND kind != 'prompt' AND gap <= :idle),
 st AS (SELECT so.session_id, COALESCE(w.activity, '1.1') AS activity, COALESCE(w.basis, 'proxy') AS basis, so.gap AS agent_s
@@ -73,6 +74,9 @@ SECTIONS = [
        SUM(cache_write_tokens) cw FROM messages WHERE agent_id IS NOT NULL GROUP BY agent_id)
      SELECT agent_type, COUNT(*), SUM(COALESCE(i, 0)), SUM(COALESCE(o, 0)), SUM(COALESCE(cr, 0)), SUM(COALESCE(cw, 0))
      FROM a LEFT JOIN tk USING (agent_id) GROUP BY agent_type ORDER BY COUNT(*) DESC"""),
+    ("By source", ["source"] + HEAD,
+     SESSIONS + " SELECT CASE source WHEN 'claude' THEN 'Claude Code' WHEN 'gemini' THEN 'Gemini CLI' WHEN 'antigravity' THEN 'Antigravity' ELSE source END,"
+     " COUNT(*), " + TOTALS + " FROM s GROUP BY source ORDER BY SUM(o) DESC"),
 ]
 
 
@@ -94,9 +98,9 @@ def add_functions(conn):
     conn.create_aggregate("median", 1, Median)
 
 
-def params(since="all", project=None, idle=300):
+def params(since="all", project=None, idle=300, source=None):
     days = None if since == "all" else int(since.rstrip("d"))
-    return {"since": days, "start": None, "end": None, "project": project, "idle": idle}
+    return {"since": days, "start": None, "end": None, "project": project, "idle": idle, "source": source}
 
 
 def session_times(conn, idle=300):
@@ -112,11 +116,11 @@ def short_names(conn):
     return {p: "/".join(p.split("/")[-2 if count[os.path.basename(p)] > 1 else -1:]) for p in paths}
 
 
-def report(conn, since="all", project=None, idle=300):
+def report(conn, since="all", project=None, idle=300, source=None):
     """[(title, headers, rows)]. Project display names come from short_names."""
     out, names = [], short_names(conn)
     for title, heads, sql in SECTIONS:
-        rows = [list(r) for r in conn.execute(sql, params(since, project, idle))]
+        rows = [list(r) for r in conn.execute(sql, params(since, project, idle, source))]
         for r in rows:
             for i, h in enumerate(heads):
                 if h == "project":
@@ -127,6 +131,7 @@ def report(conn, since="all", project=None, idle=300):
 
 EXPLORE_DIMS = {
     "model": "Models",
+    "source": "Sources",
     "tool": "Tools / MCP",
     "skill": "Skills",
     "subagent": "Subagents",
@@ -139,6 +144,9 @@ def _dim_cte(tag, dim):
     """Return CTE fragments assigning (message_id, val, w) for one axis, splitting multi-call steps evenly."""
     if dim == "model":
         return [f"d_{tag} AS (SELECT message_id, COALESCE(model, '(none)') AS val, 1.0 AS w FROM base_m)"]
+    if dim == "source":
+        return [f"d_{tag} AS (SELECT message_id, CASE source WHEN 'claude' THEN 'Claude Code' WHEN 'gemini' THEN 'Gemini CLI' "
+                "WHEN 'antigravity' THEN 'Antigravity' ELSE source END AS val, 1.0 AS w FROM base_m)"]
     if dim == "subagent":
         return [f"d_{tag} AS (SELECT m.message_id, COALESCE(a.agent_type, '(main)') AS val, 1.0 AS w "
                 "FROM base_m m LEFT JOIN agents a ON a.agent_id = m.agent_id)"]
@@ -170,13 +178,13 @@ def _dim_cte(tag, dim):
 def explore3d_sql(x_dim, y_dim):
     """Read-only SQL returning (x, y, tokens, steps, agent_s) for any two EXPLORE_DIMS without double-counting."""
     ctes = [
-        "fm AS (SELECT session_id FROM f WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model)))",
-        "base_m AS (SELECT m.message_id, m.input_tokens + m.output_tokens + m.cache_read_tokens + m.cache_write_tokens AS tok, "
-        "m.model, m.agent_id FROM messages m JOIN fm USING (session_id))",
+        "fm AS MATERIALIZED (SELECT session_id, COALESCE(source, 'claude') AS source FROM f WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model)))",
+        "base_m AS MATERIALIZED (SELECT m.message_id, m.input_tokens + m.output_tokens + m.cache_read_tokens + m.cache_write_tokens AS tok, "
+        "m.model, m.agent_id, fm.source FROM messages m JOIN fm USING (session_id))",
         "sg AS (SELECT session_id, ts, kind, ts - LAG(ts) OVER w AS gap, MAX(CASE WHEN kind = 'prompt' THEN ts END) OVER w AS turn_start "
         "FROM activity WHERE session_id IN (SELECT session_id FROM fm) "
         "WINDOW w AS (PARTITION BY session_id ORDER BY ts, rowid ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW))",
-        "so AS (SELECT (SELECT sw.message_id FROM step_work sw WHERE sw.session_id = sg.session_id AND sw.turn_start = sg.turn_start "
+        "so AS MATERIALIZED (SELECT (SELECT sw.message_id FROM step_work sw WHERE sw.session_id = sg.session_id AND sw.turn_start = sg.turn_start "
         "AND sw.ts <= sg.ts ORDER BY sw.ts DESC, sw.message_id DESC LIMIT 1) AS message_id, gap "
         "FROM sg WHERE turn_start IS NOT NULL AND kind != 'prompt' AND gap <= :idle)",
         "mt AS (SELECT message_id, SUM(gap) AS agent_s FROM so WHERE message_id IS NOT NULL GROUP BY message_id)",

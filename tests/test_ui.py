@@ -201,7 +201,7 @@ const eq = (n, a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) bad.push(
 eq("slugs", uniqueSlugs(["Sql", "SQL", "Work Types", "work types", "selftest", "  "]), ["sql-2", "sql-3", "work-types", "work-types-2", "selftest-2", "page"]);
 const names = ["a=b&c/d?e#f%g+h i", "café 中文", "100%", "x y"];
 for (const proj of names) {
-  const S = { period: "custom", start: "2026-02-01", end: "2026-02-10", project: proj, model: "all", idle: "900", extra: Object.create(null) };
+  const S = { period: "custom", start: "2026-02-01", end: "2026-02-10", source: "all", project: proj, model: "all", idle: "900", extra: Object.create(null) };
   S.extra.zz = proj + "!";
   const h = buildHash("my page/x?", S, () => "all"), [sl, q] = splitHash(h);
   const back = readState(new URLSearchParams(q), (n, v) => v !== null, ["zz"]);
@@ -282,9 +282,9 @@ for (const dark of [false, true]) {
   // Light mode runs light to dark and dark mode dark to light, so the top cell always stands out from the surface.
   eq("heat scale is monotonic in brightness (dark=" + dark + ")", ts.every((c, i) => i === 0 || (dark ? lum(c) > lum(ts[i - 1]) : lum(c) < lum(ts[i - 1]))), true);
 }
-const SHIPPED = ["Overview", "Work", "Projects", "Models", "Tools and skills", "Setups", "Sessions", "Compare", "Explore 3D", "SQL", "Reference"];
+const SHIPPED = ["Overview", "Work", "Projects", "Models", "Sources", "Tools and skills", "Setups", "Sessions", "Compare", "Explore 3D", "SQL", "Reference"];
 eq("navGroups: the shipped pages in the planned order, SQL last", navGroups(SHIPPED).map(g => [g.heading, g.items]),
-  [[null, ["Overview", "Explore 3D"]], ["Usage", ["Models", "Projects", "Work"]], ["Setup", ["Tools and skills", "Setups"]], ["Investigate", ["Sessions", "Compare"]], ["Query", ["SQL"]], ["Help", ["Reference"]]]);
+  [[null, ["Overview", "Explore 3D"]], ["Usage", ["Models", "Projects", "Sources", "Work"]], ["Setup", ["Tools and skills", "Setups"]], ["Investigate", ["Sessions", "Compare"]], ["Query", ["SQL"]], ["Help", ["Reference"]]]);
 eq("navGroups: the order does not depend on the order given", navGroups(SHIPPED.slice().reverse()).map(g => g.items), navGroups(SHIPPED).map(g => g.items));
 eq("navGroups: a page of your own goes under Your pages, before SQL, in the order given", navGroups([...SHIPPED, "UI demo", "Another"]).map(g => g.heading).slice(-3), ["Your pages", "Query", "Help"]);
 eq("navGroups: your pages keep their given order", navGroups([...SHIPPED, "UI demo", "Another"]).find(g => g.heading === "Your pages").items, ["UI demo", "Another"]);
@@ -293,7 +293,7 @@ eq("navGroups: no pages gives no groups; SQL alone is the Query group", [navGrou
 eq("navGroups: every page appears exactly once", navGroups([...SHIPPED, "X"]).flatMap(g => g.items).sort(), [...SHIPPED, "X"].sort());
 const FD = (used = {}) => [{ key: "project", name: "Project", def: "all", used: used.project ?? true, label: v => v }, { key: "model", name: "Model", def: "all", used: used.model ?? true, label: v => v.toUpperCase() },
   { key: "setup", name: "Setup", def: "all", used: true, label: v => "setup " + v }, { key: "idle", name: "Idle cutoff", def: "300", used: used.idle ?? true, label: v => v + " s" }];
-const AS = (o) => Object.assign({ period: "30", project: "all", model: "all", idle: "300", extra: {} }, o);
+const AS = (o) => Object.assign({ period: "30", source: "all", project: "all", model: "all", idle: "300", extra: {} }, o);
 eq("activeFilters: the defaults give no chips, and the period never does", [activeFilters(AS(), FD()).length, activeFilters(AS({ period: "7" }), FD()).length, activeFilters(AS({ period: "custom", start: "2026-01-01", end: "2026-01-09" }), FD()).length], [0, 0, 0]);
 eq("activeFilters: a changed filter is a chip with its name and label", activeFilters(AS({ project: "demo", model: "x" }), FD()), [{ key: "project", name: "Project", text: "demo" }, { key: "model", name: "Model", text: "X" }]);
 eq("activeFilters: a filter the page does not use is not a chip", activeFilters(AS({ project: "demo", model: "x" }), FD({ project: false })).map(c => c.key), ["model"]);
@@ -503,7 +503,7 @@ eq("no NaN anywhere", [fmtNum(NaN), fmtNum(Infinity), fmtDur(NaN), fmtChg(NaN, 1
             secs.add(r3["total_agent_s"])
             if r3["total_tokens"] != want_tok or abs(csum - want_tok) > len(r3["cells"]) or abs(asum - r3["total_agent_s"]) > 1.0:
                 bad_3d.append((xd, yd, r3["total_tokens"], csum, want_tok, asum, r3["total_agent_s"]))
-    check("explore3d: all 36 dimension pairs give the Overview/Totals tokens without double-counting", not bad_3d, bad_3d[:2])
+    check("explore3d: all 49 dimension pairs give the Overview/Totals tokens without double-counting", not bad_3d, bad_3d[:2])
     # Agent time of owned gaps only: gaps before a turn's first step have no step to carry them.
     check("explore3d: every pair gives the same agent time, above 0 and at most Overview/Totals agent_s",
           len(secs) == 1 and 0 < min(secs) <= trow["agent_s"], (secs, trow["agent_s"]))
@@ -768,7 +768,7 @@ eq("no NaN anywhere", [fmtNum(NaN), fmtNum(Infinity), fmtDur(NaN), fmtChg(NaN, 1
                if not re.search(r":%s\b" % v, serve.expand(p["sql"]))]
     check("UI-2.1: every Overview panel uses every variable its dashboard shows except idle", not ov_gaps, ov_gaps)
     check("UI-2.1: Overview order, Totals tiles, and the hidden panel",
-          [p["title"] for p in ov["panels"]] == ["Totals", "Tokens per day", "Token mix", "Models", "Projects", "Time per day", "Work groups",
+          [p["title"] for p in ov["panels"]] == ["Totals", "Tokens per day", "Token mix", "Models", "Projects", "Sources", "Time per day", "Work groups",
                                                   "Setup use", "Loaded but not used", "Skills", "MCP servers", "Tools", "Work types", "Output tokens per day"]
           and ov["panels"][0].get("big") == 5 and ov["panels"][0].get("delta") is True and all(p.get("hidden") is True for p in ov["panels"][-2:])
           and not any(p.get("hidden") for p in ov["panels"][:-2]), [p["title"] for p in ov["panels"]])
@@ -777,7 +777,7 @@ eq("no NaN anywhere", [fmtNum(NaN), fmtNum(Infinity), fmtDur(NaN), fmtChg(NaN, 1
           all(p["link"] in page_names for d in cfg["dashboards"] for p in serve.describe(db, cfg)["dashboards"][cfg["dashboards"].index(d)]["panels"] if p["link"])
           and [p["section"] for p in serve.describe(db, cfg)["dashboards"][0]["panels"] if p["section"]] and
           [p["section"] for p in next(x for x in serve.describe(db, cfg)["dashboards"] if x["name"] == "Overview")["panels"] if not p["hidden"]][1:] ==
-          ["Tokens"] * 4 + ["Time and work"] * 2 + ["Loaded and used"] * 5, "")
+          ["Tokens"] * 5 + ["Time and work"] * 2 + ["Loaded and used"] * 5, "")
     for label, qs in (("defaults", {}), ("model=demo-model-a", {"model": ["demo-model-a"]}), ("idle=1800", {"idle": ["1800"]})):
         def panel(title):
             return serve.run_panel(db, cfg, dict(qs, d=["Overview"], p=[title]))

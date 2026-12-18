@@ -1,4 +1,4 @@
-"""Reads Claude Code transcripts into SQLite, incrementally. Stores no prompt, reply, or tool output text."""
+"""Reads Claude Code, Gemini CLI, and Antigravity transcripts into SQLite, incrementally. Stores no prompt, reply, or tool output text."""
 import hashlib
 import json
 import os
@@ -8,11 +8,13 @@ import time
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 MIGRATIONS = {1: Path(__file__).with_name("schema_v2.sql")}  # additive scripts only: never drop data
 SCHEMA3 = Path(__file__).with_name("schema_v3.sql")
 V3_COLUMNS = (("messages", "thinking_tokens INTEGER"), ("tool_calls", "bash_cmd TEXT"))
+V4_COLUMNS = (("sessions", "source TEXT"),)
 LISTINGS = {"skill_listing", "deferred_tools_delta", "mcp_instructions_delta", "agent_listing_delta"}
 # Subcommands kept in tool_calls.bash_cmd: only these fixed words are ever stored after the command name.
 SUBCOMMANDS = {
@@ -40,6 +42,10 @@ IGNORED = {"last-prompt", "mode", "permission-mode", "queue-operation", "file-hi
            "file-history-delta", "tools-used", "pr-link", "cost-state", "fork-context-ref",
            "ai-title", "continued-in", "agent-name", "atis-latch"}
 FILE_TOOLS = {"Read", "Edit", "Write", "NotebookEdit"}
+GEMINI_FILE_TOOLS = {"read_file", "read_many_files", "write_file", "replace"}
+AGY_FILE_TOOLS = {"read_file", "write_file", "edit_file"}
+AGY_KNOWN = {"USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "CHECKPOINT", "SYSTEM_MESSAGE", "ERROR_MESSAGE"}
+GEMINI_KNOWN = {"user", "gemini", "info", "error", "warning"}
 WORKTREE = re.compile(r"/(\.claude/worktrees|\.worktrees)/[^/]+(/.*)?$")
 SLASH = re.compile(r"<command-name>\s*/?([^<\s]+)")
 NOT_PROMPT = ("<local-command", "[Request interrupted", "<bash-")
@@ -84,6 +90,20 @@ def connect(db):
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
             raise
+    if v < 4:  # version 4 adds sessions.source and backfills existing rows as 'claude'
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if conn.execute("PRAGMA user_version").fetchone()[0] < 4:
+                for table, col in V4_COLUMNS:
+                    if col.split()[0] not in [r[1] for r in conn.execute("PRAGMA table_info(%s)" % table)]:
+                        conn.execute("ALTER TABLE %s ADD COLUMN %s" % (table, col))
+                conn.execute("UPDATE sessions SET source = 'claude' WHERE source IS NULL")
+                conn.execute("PRAGMA user_version = 4")
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
     return conn
 
 
@@ -99,17 +119,162 @@ def project_of(cwd):
     return WORKTREE.sub("", cwd)
 
 
-def discover(source):
-    """Main files first, then their subagent files. Everything else under source is ignored."""
+def _gemini_projects_map(root):
+    """Reverse map {slug: project_path} from projects.json beside root (e.g. ~/.gemini/projects.json)."""
+    for cand in (root.parent / "projects.json", root / "projects.json"):
+        try:
+            data = json.loads(cand.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        projs = data.get("projects") if isinstance(data, dict) else None
+        if isinstance(projs, dict):
+            return {slug: path for path, slug in projs.items() if isinstance(slug, str) and isinstance(path, str)}
+    return {}
+
+
+def _gemini_slug_hint(slug_dir, proj_map):
+    try:
+        raw = (slug_dir / ".project_root").read_text(encoding="utf-8").strip()
+        if raw:
+            return raw
+    except OSError:
+        pass
+    return proj_map.get(slug_dir.name)
+
+
+def _discover_gemini_slug(slug_dir, proj_map):
+    chats = slug_dir / "chats"
+    if not chats.is_dir():
+        return []
+    hint = _gemini_slug_hint(slug_dir, proj_map)
+    return [("gemini", f, f.stem, None, hint)
+            for f in sorted(chats.glob("session-*.json")) if f.is_file() and not f.name.endswith(".meta.json")]
+
+
+def _discover_gemini(root):
+    if not root.is_dir():
+        return []
+    proj_map = _gemini_projects_map(root)
+    if (root / "chats").is_dir():
+        return _discover_gemini_slug(root, proj_map)
+    out = []
+    for d in sorted(p for p in root.iterdir() if p.is_dir()):
+        out.extend(_discover_gemini_slug(d, proj_map))
+    return out
+
+
+def _parse_uri_path(uris):
+    if not isinstance(uris, list):
+        return None
+    for u in uris:
+        if isinstance(u, str) and u:
+            p = unquote(urlparse(u).path) if u.startswith("file://") else u
+            if p:
+                return p
+    return None
+
+
+def _agy_workspace_hints(root):
+    hints = {}
+    cs_db = root / "conversation_summaries.db"
+    if cs_db.is_file():
+        try:
+            ro = sqlite3.connect("file:%s?mode=ro" % cs_db, uri=True, timeout=1.0)
+            try:
+                for sid, raw_uris in ro.execute("SELECT conversation_id, workspace_uris FROM conversation_summaries WHERE workspace_uris != ''"):
+                    try:
+                        p = _parse_uri_path(json.loads(raw_uris))
+                        if p:
+                            hints[sid] = p
+                    except ValueError:
+                        pass
+            finally:
+                ro.close()
+        except sqlite3.Error:
+            pass
+    meta_path = root / "cache" / "conversation_metadata.json"
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return hints
+    convs = meta.get("conversations") if isinstance(meta, dict) else None
+    if not isinstance(convs, dict):
+        return hints
+    for sid, entry in convs.items():
+        if not isinstance(entry, dict):
+            continue
+        summary = entry.get("summary")
+        p = _parse_uri_path(summary.get("WorkspaceURIs") if isinstance(summary, dict) else None)
+        if p and sid not in hints:
+            hints[sid] = p
+    return hints
+
+
+def _discover_antigravity(root):
+    brain = root / "brain"
+    if not brain.is_dir():
+        return []
+    hints = _agy_workspace_hints(root)
+    out = []
+    for p in sorted(brain.glob("*/.system_generated/logs/transcript.jsonl")):
+        if p.is_file():
+            sid = p.parents[2].name
+            out.append(("antigravity", p, sid, None, hints.get(sid)))
+    return out
+
+
+def _discover_claude(root):
     mains, subs = [], []
-    root = Path(source)
-    for d in sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []:
+    if not root.is_dir():
+        return []
+    has_brain = (root / "brain").is_dir()
+    for d in sorted(p for p in root.iterdir() if p.is_dir()):
+        if has_brain and d.name == "brain":
+            continue
+        if (d / "chats").is_dir() and not any(d.glob("*.jsonl")):
+            continue
         for m in sorted(d.glob("*.jsonl")):
-            mains.append((m, m.stem, None))
+            mains.append(("claude", m, m.stem, None, None))
         for sd in sorted(d.glob("*/subagents")):
             for a in sorted(sd.rglob("agent-*.jsonl")):
-                subs.append((a, sd.parent.name, a.stem[len("agent-"):]))
+                subs.append(("claude", a, sd.parent.name, a.stem[len("agent-"):], None))
     return mains + subs
+
+
+def discover_sources(source):
+    """Discover transcript files as (kind, path, session_id, agent_id, project_hint).
+    Accepts a directory path (auto-detects Claude, Gemini CLI, and Antigravity layouts),
+    a dict {kind: path}, or a list/tuple of paths or (kind, path) pairs."""
+    if isinstance(source, dict):
+        out = []
+        for kind, root in source.items():
+            if not root:
+                continue
+            r = Path(root)
+            if kind == "claude":
+                out.extend(_discover_claude(r))
+            elif kind == "gemini":
+                out.extend(_discover_gemini(r))
+            elif kind == "antigravity":
+                out.extend(_discover_antigravity(r))
+        return out
+    if isinstance(source, (list, tuple)):
+        out = []
+        for item in source:
+            if isinstance(item, tuple) and len(item) == 2:
+                out.extend(discover_sources({item[0]: item[1]}))
+            else:
+                out.extend(discover_sources(item))
+        return out
+    root = Path(source)
+    if not root.is_dir():
+        return []
+    return _discover_claude(root) + _discover_gemini(root) + _discover_antigravity(root)
+
+
+def discover(source):
+    """Main files first, then their subagent files. Everything else under source is ignored."""
+    return [(p, sid, agent) for _, p, sid, agent, _ in discover_sources(source)]
 
 
 class Ctx:
@@ -170,11 +335,11 @@ def activity(conn, c, ts, kind="other"):
     conn.execute("INSERT INTO activity VALUES (?,?,?,?,?)", (c.src, c.sid, c.agent, ts, kind))
 
 
-def handle(conn, c, d):
+def handle(conn, c, d, fn=None):
     """One line, all or nothing: an unexpected shape rolls the line back and counts it as skipped."""
     conn.execute("SAVEPOINT line")
     try:
-        handle_line(conn, c, d)
+        (fn or handle_line)(conn, c, d)
     except (TypeError, ValueError, AttributeError, sqlite3.Error):
         conn.execute("ROLLBACK TO line")
         skip(c, d.get("type"))
@@ -262,6 +427,33 @@ def handle_line(conn, c, d):
             attachment(conn, c, ts, d.get("attachment"))
 
 
+def _insert_message(conn, c, mid, side, ts, model, inp, out, cr, cw, think=None,
+                    req_id=None, c5=0, c1=0, ws=0, wf=0, tier=None, speed=None, effort=None,
+                    cwd=None, branch=None, version=None, a_sk=None, a_pl=None, a_ms=None, a_ag=None, a_mt=None):
+    conn.execute(
+        """INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(message_id) DO UPDATE SET
+             input_tokens=MAX(input_tokens, excluded.input_tokens),
+             output_tokens=MAX(output_tokens, excluded.output_tokens),
+             cache_read_tokens=MAX(cache_read_tokens, excluded.cache_read_tokens),
+             cache_write_tokens=MAX(cache_write_tokens, excluded.cache_write_tokens),
+             cache_write_5m=MAX(cache_write_5m, excluded.cache_write_5m),
+             cache_write_1h=MAX(cache_write_1h, excluded.cache_write_1h),
+             web_search=MAX(web_search, excluded.web_search),
+             web_fetch=MAX(web_fetch, excluded.web_fetch),
+             thinking_tokens=COALESCE(MAX(thinking_tokens, excluded.thinking_tokens), thinking_tokens, excluded.thinking_tokens)""",
+        (mid, c.src, c.sid, c.agent, side, ts, req_id, model, inp, out, cr, cw, c5, c1, ws, wf,
+         tier, speed, effort, cwd, branch, version, a_sk, a_pl, a_ms, a_ag, a_mt, think))
+
+
+def _insert_tool_call(conn, c, tid, mid, ts, name, kind, server, tool, skill, sub, path, head, cmd,
+                      res_ts=None, is_err=None):
+    cur = conn.execute("INSERT OR IGNORE INTO tool_calls VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (tid, c.src, mid, c.sid, c.agent, ts, name, kind, server, tool, skill, sub, path, head, res_ts, is_err, cmd))
+    if cur.rowcount and kind == "skill" and skill:
+        conn.execute("INSERT INTO skill_uses VALUES (?,?,?,?,?,?)", (c.src, c.sid, c.agent, ts, skill, "tool"))
+
+
 def tool_use(conn, c, mid, ts, b):
     if not txt(b.get("id")):
         return
@@ -279,10 +471,125 @@ def tool_use(conn, c, mid, ts, b):
         path = txt(inp.get("file_path") or inp.get("notebook_path"))
     if name == "Bash":
         head, cmd = bash_head(inp.get("command")), bash_cmd(inp.get("command"))
-    cur = conn.execute("INSERT OR IGNORE INTO tool_calls VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,?)",
-                       (b.get("id"), c.src, mid, c.sid, c.agent, ts, name, kind, server, tool, skill, sub, path, head, cmd))
-    if cur.rowcount and kind == "skill" and skill:
-        conn.execute("INSERT INTO skill_uses VALUES (?,?,?,?,?,?)", (c.src, c.sid, c.agent, ts, skill, "tool"))
+    _insert_tool_call(conn, c, b.get("id"), mid, ts, name, kind, server, tool, skill, sub, path, head, cmd)
+
+
+def _split_mcp(name):
+    if name.startswith("mcp__"):
+        parts = name.split("__")
+        return "mcp", parts[1], "__".join(parts[2:])
+    if "__" in name:
+        server, tool = name.split("__", 1)
+        return "mcp", server, tool
+    return "builtin", None, None
+
+
+def handle_antigravity_line(conn, c, d):
+    typ = d.get("type")
+    ts = parse_ts(d.get("created_at"))
+    if typ not in AGY_KNOWN or ts is None:
+        skip(c, typ)
+        return
+    c.entrypoint = c.entrypoint or "cli"
+    step_idx = d.get("step_index")
+    if typ == "USER_INPUT":
+        human = d.get("source") == "USER_EXPLICIT"
+        activity(conn, c, ts, "prompt" if human else "other")
+    elif typ == "PLANNER_RESPONSE":
+        mid = "agy:%s:%s" % (c.sid, step_idx if step_idx is not None else ts)
+        _insert_message(conn, c, mid, 0, ts, txt(d.get("model")),
+                        num(d.get("input_tokens")), num(d.get("output_tokens")),
+                        num(d.get("cache_read_tokens")), 0, think=None)
+        activity(conn, c, ts, "other")
+        tcalls = d.get("tool_calls") if isinstance(d.get("tool_calls"), list) else []
+        for idx, tc in enumerate(tcalls):
+            if not isinstance(tc, dict):
+                continue
+            name = txt(tc.get("name")) or ""
+            tid = txt(tc.get("id")) or ("%s:%d" % (mid, idx))
+            args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+            kind, server, tool = _split_mcp(name)
+            skill = sub = path = head = cmd = None
+            if name == "invoke_subagent":
+                kind, sub = "agent", txt(args.get("TypeName") or args.get("Role"))
+            if name in AGY_FILE_TOOLS:
+                path = txt(args.get("Path") or args.get("file_path"))
+            if name == "run_command":
+                raw_cmd = args.get("CommandLine") or args.get("command")
+                head, cmd = bash_head(raw_cmd), bash_cmd(raw_cmd)
+            _insert_tool_call(conn, c, tid, mid, ts, name, kind, server, tool, skill, sub, path, head, cmd)
+    elif typ == "CHECKPOINT":
+        inp, out, cr = num(d.get("input_tokens")), num(d.get("output_tokens")), num(d.get("cache_read_tokens"))
+        if inp or out or cr:
+            mid = "agy:%s:%s" % (c.sid, step_idx if step_idx is not None else ts)
+            _insert_message(conn, c, mid, 0, ts, txt(d.get("model")), inp, out, cr, 0, think=None)
+        activity(conn, c, ts, "other")
+    elif typ == "GENERIC":
+        activity(conn, c, ts, "other")
+        pending = conn.execute("SELECT tool_use_id FROM tool_calls WHERE src=? AND result_ts IS NULL ORDER BY rowid LIMIT 1",
+                               (c.src,)).fetchone()
+        if pending:
+            st_val = txt(d.get("status"))
+            ec = d.get("exit_code")
+            err_code = isinstance(ec, int) and not isinstance(ec, bool) and ec != 0
+            is_err = 1 if (st_val in ("ERROR", "INVALID") or err_code or bool(d.get("error"))) else 0
+            conn.execute("UPDATE tool_calls SET result_ts=?, is_error=? WHERE tool_use_id=?", (ts, is_err, pending[0]))
+    else:
+        activity(conn, c, ts, "other")
+
+
+def handle_gemini_message(conn, c, msg, idx=0, side=0):
+    mtype = msg.get("type")
+    ts = parse_ts(msg.get("timestamp"))
+    if mtype not in GEMINI_KNOWN or ts is None:
+        skip(c, mtype)
+        return
+    if mtype == "user":
+        activity(conn, c, ts, "prompt" if not side else "other")
+    elif mtype == "gemini":
+        mid = "gem:%s:%s" % (c.sid, txt(msg.get("id")) or idx)
+        u = msg.get("tokens") if isinstance(msg.get("tokens"), dict) else None
+        tcalls = [tc for tc in (msg.get("toolCalls") or []) if isinstance(tc, dict)]
+        if u is not None or tcalls:
+            if u:
+                raw_in, cached, tool_p, raw_out = num(u.get("input")), num(u.get("cached")), num(u.get("tool")), num(u.get("output"))
+                th = u.get("thoughts")
+                think = th if isinstance(th, (int, float)) and not isinstance(th, bool) else None
+                inp = max(0, raw_in - cached) + tool_p
+                out = raw_out + (think or 0)
+                cr = cached
+            else:
+                inp = out = cr = 0
+                think = None
+            _insert_message(conn, c, mid, side, ts, txt(msg.get("model")), inp, out, cr, 0, think=think, cwd=c.cwd)
+        activity(conn, c, ts, "other")
+        for ti, tc in enumerate(tcalls):
+            name = txt(tc.get("name")) or ""
+            tid = txt(tc.get("id")) or ("%s:%d" % (mid, ti))
+            args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+            kind, server, tool = _split_mcp(name)
+            skill = sub = path = head = cmd = None
+            if name == "activate_skill":
+                kind, skill = "skill", txt(args.get("name") or args.get("skill"))
+            elif name == "delegate_to_agent":
+                kind, sub = "agent", txt(args.get("agent_name") or args.get("subagent_type") or args.get("name"))
+            if name in GEMINI_FILE_TOOLS:
+                path = txt(args.get("file_path") or args.get("path"))
+                if not path and isinstance(args.get("paths"), list) and args["paths"]:
+                    path = txt(args["paths"][0])
+            if name == "run_shell_command":
+                raw_cmd = args.get("command")
+                head, cmd = bash_head(raw_cmd), bash_cmd(raw_cmd)
+            st_val = txt(tc.get("status"))
+            res_ts = parse_ts(tc.get("timestamp"))
+            if res_ts is not None and res_ts != ts:
+                activity(conn, c, res_ts, "other")
+            elif res_ts is None and st_val in ("success", "ok", "done", "error", "cancelled", "failed"):
+                res_ts = ts
+            is_err = 1 if st_val in ("error", "cancelled", "failed") else 0 if st_val in ("success", "ok", "done") else None
+            _insert_tool_call(conn, c, tid, mid, ts, name, kind, server, tool, skill, sub, path, head, cmd, res_ts, is_err)
+    else:
+        activity(conn, c, ts, "other")
 
 
 def attachment(conn, c, ts, a):
@@ -306,7 +613,22 @@ def attachment(conn, c, ts, a):
         item("listing", t, json.dumps(a, sort_keys=True))
 
 
-def import_file(conn, path, sid, agent, full, counts):
+def _finish_session(conn, c, sid, source_kind, encoded_dir):
+    conn.execute("INSERT OR IGNORE INTO sessions(session_id, encoded_dir, source) VALUES (?,?,?)",
+                 (sid, encoded_dir, source_kind))
+    if not c.agent and c.cwd:
+        conn.execute("UPDATE sessions SET first_cwd=?, project=? WHERE session_id=? AND first_cwd IS NULL",
+                     (c.cwd, project_of(c.cwd), sid))
+    conn.execute("UPDATE sessions SET source=COALESCE(source,:src), version=COALESCE(version,:v), entrypoint=COALESCE(entrypoint,:e),"
+                 " started_at=(SELECT MIN(ts) FROM activity WHERE session_id=:s),"
+                 " ended_at=(SELECT MAX(ts) FROM activity WHERE session_id=:s),"
+                 " n_prompts=(SELECT COUNT(*) FROM activity WHERE session_id=:s AND kind='prompt')"
+                 " WHERE session_id=:s", {"src": source_kind, "v": c.version, "e": c.entrypoint, "s": sid})
+
+
+def import_file(conn, path, sid, agent, full, counts, kind="claude", project_hint=None):
+    if kind == "gemini":
+        return import_gemini_file(conn, path, sid, project_hint, full, counts)
     src = str(path)
     st = os.stat(path)
     row = conn.execute("SELECT offset, missing FROM files WHERE path=?", (src,)).fetchone()
@@ -318,6 +640,9 @@ def import_file(conn, path, sid, agent, full, counts):
         elif st.st_size == row[0]:
             if row[1]:
                 conn.execute("UPDATE files SET missing=0 WHERE path=?", (src,))
+            if project_hint and not agent:
+                conn.execute("UPDATE sessions SET first_cwd=?, project=? WHERE session_id=? AND first_cwd IS NULL",
+                             (project_hint, project_of(project_hint), sid))
             return
         else:
             start, status = row[0], "grown"
@@ -332,6 +657,8 @@ def import_file(conn, path, sid, agent, full, counts):
             conn.execute("DELETE FROM %s WHERE src=?" % t, (src,))
     counts["files_" + status] += 1
     c = Ctx(src, sid, agent, counts)
+    c.cwd = project_hint
+    line_fn = handle_antigravity_line if kind == "antigravity" else handle_line
     for raw in data[:end].split(b"\n"):
         if not raw.strip():
             continue
@@ -341,20 +668,62 @@ def import_file(conn, path, sid, agent, full, counts):
         except ValueError:
             d = None
         if isinstance(d, dict):
-            handle(conn, c, d)
+            handle(conn, c, d, line_fn)
         else:
             skip(c, None)
     conn.execute("INSERT OR REPLACE INTO files VALUES (?,?,?,?,?,?,0,?)",
                  (src, sid, agent, st.st_size, st.st_mtime, start + end, time.time()))
-    conn.execute("INSERT OR IGNORE INTO sessions(session_id, encoded_dir) VALUES (?,?)", (sid, path.parent.name if not agent else None))
-    if not agent and c.cwd:
-        conn.execute("UPDATE sessions SET first_cwd=?, project=? WHERE session_id=? AND first_cwd IS NULL",
-                     (c.cwd, project_of(c.cwd), sid))
-    conn.execute("UPDATE sessions SET version=COALESCE(version,:v), entrypoint=COALESCE(entrypoint,:e),"
-                 " started_at=(SELECT MIN(ts) FROM activity WHERE session_id=:s),"
-                 " ended_at=(SELECT MAX(ts) FROM activity WHERE session_id=:s),"
-                 " n_prompts=(SELECT COUNT(*) FROM activity WHERE session_id=:s AND kind='prompt')"
-                 " WHERE session_id=:s", {"v": c.version, "e": c.entrypoint, "s": sid})
+    encoded_dir = path.parent.name if (kind == "claude" and not agent) else None
+    _finish_session(conn, c, sid, kind, encoded_dir)
+
+
+def import_gemini_file(conn, path, sid_hint, project_hint, full, counts):
+    src = str(path)
+    st = os.stat(path)
+    row = conn.execute("SELECT offset, missing, size, mtime FROM files WHERE path=?", (src,)).fetchone()
+    if row and not full and st.st_size == row[2] and st.st_mtime == row[3]:
+        if row[1]:
+            conn.execute("UPDATE files SET missing=0 WHERE path=?", (src,))
+        return
+    status = "rewritten" if row else "new"
+    if status == "rewritten":
+        for t in TABLES:
+            conn.execute("DELETE FROM %s WHERE src=?" % t, (src,))
+    counts["files_" + status] += 1
+    try:
+        data = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
+        c = Ctx(src, sid_hint or path.stem, None, counts)
+        skip(c, None)
+        conn.execute("INSERT OR REPLACE INTO files VALUES (?,?,?,?,?,?,0,?)",
+                     (src, c.sid, None, st.st_size, st.st_mtime, st.st_size, time.time()))
+        return
+    sid = txt(data.get("sessionId")) or sid_hint or path.stem
+    c = Ctx(src, sid, None, counts)
+    c.entrypoint = "cli"
+    raw_cwd = project_hint
+    if not raw_cwd and isinstance(data.get("directories"), list) and data["directories"]:
+        raw_cwd = txt(data["directories"][0])
+    c.cwd = raw_cwd
+    side = 1 if data.get("kind") == "subagent" else 0
+    for idx, m in enumerate(data["messages"]):
+        counts["lines"] += 1
+        if isinstance(m, dict):
+            conn.execute("SAVEPOINT line")
+            try:
+                handle_gemini_message(conn, c, m, idx=idx, side=side)
+            except (TypeError, ValueError, AttributeError, sqlite3.Error):
+                conn.execute("ROLLBACK TO line")
+                skip(c, m.get("type"))
+            conn.execute("RELEASE line")
+        else:
+            skip(c, None)
+    conn.execute("INSERT OR REPLACE INTO files VALUES (?,?,?,?,?,?,0,?)",
+                 (src, sid, None, st.st_size, st.st_mtime, st.st_size, time.time()))
+    encoded_dir = path.parent.parent.name if path.parent.name == "chats" else path.parent.name
+    _finish_session(conn, c, sid, "gemini", encoded_dir)
 
 
 def load_meta(conn, path, sid, agent):
@@ -371,13 +740,13 @@ def run(conn, source, full=False):
     counts = dict.fromkeys(("files_new", "files_grown", "files_rewritten", "files_missing", "lines", "skipped"), 0)
     counts["skipped_types"] = Counter()
     seen = set()
-    for path, sid, agent in discover(source):
+    for kind, path, sid, agent, project_hint in discover_sources(source):
         seen.add(str(path))
         with conn:  # one transaction per file
             conn.execute("BEGIN")
             if agent and not conn.execute("SELECT 1 FROM agents WHERE agent_id=?", (agent,)).fetchone():
                 load_meta(conn, path, sid, agent)
-            import_file(conn, path, sid, agent, full, counts)
+            import_file(conn, path, sid, agent, full, counts, kind=kind, project_hint=project_hint)
     with conn:
         for (p,) in conn.execute("SELECT path FROM files WHERE missing=0").fetchall():
             if p not in seen:

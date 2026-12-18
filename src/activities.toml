@@ -50,47 +50,47 @@
 # 1
 [[rules]]
 activity = "1.5"
-tools = ["AskUserQuestion"]
+tools = ["AskUserQuestion", "ask_user", "ask_question"]
 
 # 2
 [[rules]]
 activity = "2.2"
-tools = ["ExitPlanMode", "EnterPlanMode"]
+tools = ["ExitPlanMode", "EnterPlanMode", "exit_plan_mode", "enter_plan_mode"]
 
 # 3: edits to plan-like files (see the note above)
 [[rules]]
 activity = "2.2"
-tools = ["Edit", "Write", "NotebookEdit"]
+tools = ["Edit", "Write", "NotebookEdit", "edit_file", "write_file", "replace"]
 paths = ["*plan*.md", "*spec*.md", "*adr*.md", "*/adr/*", "*/decisions/*", "*design*.md", "*roadmap*.md", "*todo*.md", "*todo*.txt", "*rfc*.md"]
 
 # 4
 [[rules]]
 activity = "4.2"
-tools = ["Edit", "Write", "NotebookEdit"]
+tools = ["Edit", "Write", "NotebookEdit", "edit_file", "write_file", "replace"]
 paths = ["*/tests/*", "*/test/*", "*/__tests__/*", "test_*", "*_test.*", "*.test.*", "*.spec.*", "conftest.py", "fixtures*"]
 
 # 5
 [[rules]]
 activity = "3.3"
-tools = ["Edit", "Write", "NotebookEdit"]
+tools = ["Edit", "Write", "NotebookEdit", "edit_file", "write_file", "replace"]
 paths = ["dockerfile*", "*compose*.y*ml", "*.toml", "*.yaml", "*.yml", "*.json", "*.ini", "*.cfg", "*.conf", ".env*", "makefile", "*.mk", "*/migrations/*", "*.sql", "*.tf", "*.plist", ".gitignore"]
 
 # 6: other documentation
 [[rules]]
 activity = "5.4"
-tools = ["Edit", "Write", "NotebookEdit"]
+tools = ["Edit", "Write", "NotebookEdit", "edit_file", "write_file", "replace"]
 paths = ["*.md", "*.mdx", "*.rst", "*.txt"]
 
 # 7
 [[rules]]
 activity = "3.1"
-tools = ["Write"]
+tools = ["Write", "write_file"]
 write = ["create"]
 
 # 8
 [[rules]]
 activity = "3.2"
-tools = ["Edit", "Write", "NotebookEdit"]
+tools = ["Edit", "Write", "NotebookEdit", "edit_file", "write_file", "replace"]
 
 # 9
 [[rules]]
@@ -120,7 +120,7 @@ bash = ["git", "git *", "gh", "gh *"]
 # 12
 [[rules]]
 activity = "1.2"
-tools = ["Grep", "Glob", "LS", "LSP"]
+tools = ["Grep", "Glob", "LS", "LSP", "grep_search", "glob", "list_directory"]
 
 # 13
 [[rules]]
@@ -130,13 +130,13 @@ bash = ["grep", "rg", "find", "fd", "ls", "tree", "ag", "ack", "wc"]
 # 14
 [[rules]]
 activity = "1.1"
-tools = ["Read"]
-paths = ["CLAUDE.md", "AGENTS.md", "SKILL.md"]
+tools = ["Read", "read_file"]
+paths = ["CLAUDE.md", "AGENTS.md", "GEMINI.md", "SKILL.md"]
 
 # 15
 [[rules]]
 activity = "1.3"
-tools = ["Read", "NotebookRead"]
+tools = ["Read", "NotebookRead", "read_file", "read_many_files"]
 
 # 16
 [[rules]]
@@ -146,24 +146,24 @@ bash = ["cat", "head", "tail", "less", "sed", "awk", "jq", "diff"]
 # 17
 [[rules]]
 activity = "1.4"
-tools = ["WebFetch", "WebSearch", "ReadMcpResourceTool", "mcp__*"]
+tools = ["WebFetch", "WebSearch", "ReadMcpResourceTool", "mcp__*", "web_fetch", "google_web_search", "search_web", "get_internal_docs", "*__*"]
 
 # 18
 [[rules]]
 activity = "5.1"
-tools = ["Skill", "ToolSearch", "ListMcpResourcesTool", "ListAgents"]
+tools = ["Skill", "ToolSearch", "ListMcpResourcesTool", "ListAgents", "activate_skill", "save_memory"]
 
 # 19
 [[rules]]
 activity = "2.3"
-tools = ["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "Agent", "Task", "Workflow"]
+tools = ["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "Agent", "Task", "Workflow", "write_todos", "update_steps", "invoke_subagent", "define_subagent", "manage_subagents", "run_workflow", "delegate_to_agent"]
 
 # 20
 [[rules]]
 activity = "5.4"
-tools = ["SendMessage", "SubagentHandback", "ReportFindings", "StructuredOutput"]
+tools = ["SendMessage", "SubagentHandback", "ReportFindings", "StructuredOutput", "send_message"]
 
 # 21
 [[rules]]
 activity = "5.3"
-tools = ["Bash", "Monitor", "TaskStop", "TaskOutput", "BashOutput", "KillShell", "Cron*"]
+tools = ["Bash", "Monitor", "TaskStop", "TaskOutput", "BashOutput", "KillShell", "Cron*", "run_command", "run_shell_command", "manage_task", "schedule", "swarm"]

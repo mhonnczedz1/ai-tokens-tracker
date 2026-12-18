@@ -49,8 +49,8 @@ try:
         "SELECT w.grp, SUM(t.label_input + t.label_output + COALESCE(t.label_reasoning, 0) + t.label_cached) FROM step_tokens t"
         " JOIN work_activities w ON w.id = t.activity GROUP BY w.grp ORDER BY w.grp")))
     for idle in (300,):
-        agent = conn.execute(queries.SESSIONS + " SELECT SUM(agent_s) FROM s", {"since": None, "project": None, "idle": idle}).fetchone()[0] or 0
-        ids = [r[0] for r in conn.execute(queries.SESSIONS + " SELECT session_id FROM s", {"since": None, "project": None, "idle": idle})]
+        agent = conn.execute(queries.SESSIONS + " SELECT SUM(agent_s) FROM s", queries.params(idle=idle)).fetchone()[0] or 0
+        ids = [r[0] for r in conn.execute(queries.SESSIONS + " SELECT session_id FROM s", queries.params(idle=idle))]
         by_b, by_a = {}, {}
         for sid in ids:
             for a, b, s in steps.step_time(conn, sid, idle):

@@ -56,7 +56,7 @@ h2.dash { grid-column: 1 / -1; margin: var(--sp-4) 0 0; }
 .ifield { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
 .ifield select { min-width: 0; max-width: 240px; }
 .ifield label, .ifield .lbl { font-size: var(--fs-label); color: var(--text-muted); }
-.fbar.cmp { display: grid; grid-template-columns: auto minmax(0, 340px) auto auto minmax(0, 1fr) auto; align-items: center; gap: var(--sp-2) var(--sp-4); }
+.fbar.cmp { display: grid; grid-template-columns: auto minmax(0, 340px) auto auto auto minmax(0, 1fr) auto; align-items: center; gap: var(--sp-2) var(--sp-4); }
 .fbar.cmp .fbar-main { display: contents; }
 .chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-left: auto; }
 .chip { background: var(--surface-2); border-color: var(--border); }
@@ -371,7 +371,7 @@ function fmtCase(rule, x) {
 /* format:end */
 
 /* state:begin */
-const DEFAULTS = { period: "30", project: "all", model: "all", idle: "300" };
+const DEFAULTS = { period: "30", source: "all", project: "all", model: "all", idle: "300" };
 const PERIODS = [["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"], ["all", "All time"], ["custom", "Custom dates"]];
 const IDLE_OPTIONS = [["60", "1 minute"], ["300", "5 minutes"], ["900", "15 minutes"], ["1800", "30 minutes"]];
 const RESERVED = ["sql", "selftest", "explore-3d", "reference"];
@@ -438,7 +438,7 @@ function readState(p, ok, extras) {
     const a = p.get("start"), b = p.get("end");
     if (isDate(a) && isDate(b) && a <= b) { s.start = a; s.end = b; } else s.period = DEFAULTS.period;
   }
-  for (const k of ["project", "model"]) if (ok(k, p.get(k))) s[k] = p.get(k);
+  for (const k of ["source", "project", "model"]) if (ok(k, p.get(k))) s[k] = p.get(k);
   if (IDLE_OPTIONS.some(o => o[0] === p.get("idle"))) s.idle = p.get("idle");
   if (isSessionId(p.get("session"))) s.session = p.get("session");
   for (const n of extras) if (ok(n, p.get(n))) s.extra[n] = p.get(n);
@@ -447,7 +447,7 @@ function readState(p, ok, extras) {
 function buildHash(sl, S, def) {
   const q = new URLSearchParams({ period: S.period });
   if (S.period === "custom") { q.set("start", S.start); q.set("end", S.end); }
-  for (const k of ["project", "model"]) if (S[k] !== "all") q.set(k, S[k]);
+  for (const k of ["source", "project", "model"]) if (S[k] !== "all") q.set(k, S[k]);
   if (S.idle !== DEFAULTS.idle) q.set("idle", S.idle);
   if (isSessionId(S.session)) q.set("session", S.session);
   for (const n of Object.keys(S.extra)) if (S.extra[n] !== def(n)) q.set(n, S.extra[n]);
@@ -511,7 +511,7 @@ function activeFilters(S, defs) {
     .map(x => ({ key: x.d.key, name: x.d.name, text: x.d.label(x.v) }));
 }
 // Sidebar order: the planned groups first, then any page of your own, then SQL. A page that is missing is skipped, and so is an empty group.
-const NAV_PLAN = [[null, ["Overview", "Explore 3D"]], ["Usage", ["Models", "Projects", "Work"]], ["Setup", ["Tools and skills", "Setups"]], ["Investigate", ["Sessions", "Compare"]]];
+const NAV_PLAN = [[null, ["Overview", "Explore 3D"]], ["Usage", ["Models", "Projects", "Sources", "Work"]], ["Setup", ["Tools and skills", "Setups"]], ["Investigate", ["Sessions", "Compare"]]];
 function navGroups(have) {
   const planned = new Set(NAV_PLAN.flatMap(g => g[1])), groups = NAV_PLAN.map(([heading, names]) => ({ heading, items: names.filter(n => have.includes(n)) }));
   groups.push({ heading: "Your pages", items: have.filter(n => !planned.has(n) && n !== "SQL" && n !== "Reference") }, { heading: "Query", items: have.includes("SQL") ? ["SQL"] : [] },
@@ -589,7 +589,7 @@ function labelNode(c) {
 const tileLabel = c => { const t = labelNode(c); t.classList.add("k"); return t; };
 
 let cfg, S, pages = [], page = null, gen = 0, sqlGen = 0, assigned = new Map(), hideChart = null;
-const HANDLED = ["since", "start", "end", "idle", "project", "model"];
+const HANDLED = ["since", "start", "end", "idle", "source", "project", "model"];
 const announce = m => { $("live").textContent = m; };
 const pv = k => !!page && page.vars.has(k);
 const periodUsed = () => pv("start") || pv("since");
@@ -605,7 +605,7 @@ function valueOf(n) {
   if (n === "since") return sinceFor(S, pv("start"));
   if (n === "idle") return S.idle;
   if (n === "session") return isSessionId(S.session) ? S.session : "all";
-  if (n === "project" || n === "model") return S[n];
+  if (n === "source" || n === "project" || n === "model") return S[n];
   return S.extra[n] ?? cfg.vars[n].default;
 }
 const optLabel = (n, v) => { const o = cfg.vars[n].options.find(x => x.value === v); return o ? o.label : v; };
@@ -863,7 +863,7 @@ const RENDERERS = {
 function emptyText() {
   const have = k => pv(k) && S[k] !== "all", bits = [], tries = [];
   if (periodUsed()) { bits.push(periodLabel()); if (S.period !== "all") tries.push("All time"); }
-  ["project", "model"].forEach(k => { if (have(k)) { bits.push(k + " " + optLabel(k, S[k])); tries.push("another " + k); } });
+  ["source", "project", "model"].forEach(k => { if (have(k)) { bits.push(k + " " + optLabel(k, S[k])); tries.push("another " + k); } });
   return "No rows match: " + (bits.join(", ") || "no filters") + "." + (tries.length ? " Try " + tries.join(" or ") + "." : "");
 }
 
@@ -1026,11 +1026,11 @@ function buildFilters() {
     main.append(el("div", "ifield", el("span", "lbl", "Period"), rc));
   }
   const addVar = (k, name, onset) => {
-    const sel = select(k, k === "project" || k === "model" ? S[k] : S.extra[k] ?? cfg.vars[k].default, v => { onset(v); refresh(); });
+    const sel = select(k, k === "source" || k === "project" || k === "model" ? S[k] : S.extra[k] ?? cfg.vars[k].default, v => { onset(v); refresh(); });
     inputs.set(k, sel); main.append(inline(name, sel, used(k), "f-" + k));
     defs.push({ key: k, name, def: cfg.vars[k].default ?? "all", used: used(k), label: v => optLabel(k, v) });
   };
-  for (const k of ["project", "model"]) if (cfg.vars[k]) addVar(k, cfg.vars[k].label, v => { S[k] = v; });
+  for (const k of ["source", "project", "model"]) if (cfg.vars[k]) addVar(k, cfg.vars[k].label, v => { S[k] = v; });
   for (const n of extraNames()) if (used(n)) addVar(n, cfg.vars[n].label, v => { S.extra[n] = v; });
   const idle = el("select");
   IDLE_OPTIONS.forEach(([v, l]) => { const o = el("option", "", l); o.value = v; idle.append(o); });
@@ -1060,6 +1060,7 @@ const PAGE_INFO = {
   "Explore 3D": "Which pairs of models, tools, skills and work hold the most tokens and time.",
   "Models": "Which models use the tokens, and how much of that is cache.",
   "Projects": "Which projects use the tokens and the time.",
+  "Sources": "Which tools use the tokens and the time.",
   "Work": "What kind of work the agent did, step by step.",
   "Tools and skills": "What was loaded, what was used, and what was never touched.",
   "Setups": "How your instructions, skills and servers changed, and what a session costs to start.",
@@ -1074,6 +1075,7 @@ const ICONS = {
   "Explore 3D": "M8 1.5l6 3.2v6.6l-6 3.2-6-3.2V4.7zM2 4.7l6 3.3 6-3.3M8 8v6.5",
   "Models": "M4 4h8v8H4zM6.5 1.5v2.5M9.5 1.5v2.5M6.5 12v2.5M9.5 12v2.5M1.5 6.5H4M1.5 9.5H4M12 6.5h2.5M12 9.5h2.5",
   "Projects": "M1.5 4.5h4l1.5 1.5h7.5v7h-13z",
+  "Sources": "M2.5 4h11M2.5 8h11M2.5 12h7",
   "Work": "M2 13.5V8M6 13.5V3M10 13.5V6M14 13.5V9.5",
   "Tools and skills": "M10.5 2.5a3.5 3.5 0 0 0-3.2 4.8L2 12.6 3.4 14l5.3-5.3a3.5 3.5 0 0 0 4.8-3.2l-2 2-1.8-.5-.5-1.8z",
   "Setups": "M2 4.5h12M2 8h12M2 11.5h12M5 3v3M10.5 6.5v3M7 10v3",
@@ -1104,7 +1106,7 @@ function showView(title, ...kids) {
 }
 
 const E3D_DIMS = [
-  ["work_group", "Work Group"], ["model", "Models"], ["tool", "Tools / MCP"],
+  ["work_group", "Work Group"], ["model", "Models"], ["source", "Sources"], ["tool", "Tools / MCP"],
   ["skill", "Skills"], ["subagent", "Subagents"], ["work_activity", "Work Activity"],
 ];
 
@@ -1132,7 +1134,7 @@ function pointInPoly(px, py, pts) {
 }
 
 function showExplore3d(q) {
-  setCurrent("explore-3d"); page = { name: "Explore 3D", slug: "explore-3d", vars: new Set(["project", "model", "since", "start", "end", "idle"]), dashboards: [] };
+  setCurrent("explore-3d"); page = { name: "Explore 3D", slug: "explore-3d", vars: new Set(["source", "project", "model", "since", "start", "end", "idle"]), dashboards: [] };
   const myGen = ++gen;
   const qp = new URLSearchParams(q);
   const validDim = d => E3D_DIMS.some(x => x[0] === d);
@@ -1407,18 +1409,33 @@ function showExplore3d(q) {
       : el("p", "mute", "No steps match the active filters."));
   }
 
+  function canvasMsg(text) {
+    const dpr = window.devicePixelRatio || 1, rect = canvas.getBoundingClientRect();
+    const W = Math.max(320, Math.round(rect.width)), H = Math.max(360, Math.round(rect.height));
+    if (canvas.width !== W * dpr || canvas.height !== H * dpr) { canvas.width = W * dpr; canvas.height = H * dpr; }
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--text-muted").trim() || "#666";
+    ctx.font = "14px system-ui, sans-serif"; ctx.textAlign = "center";
+    ctx.fillText(text, W / 2, H / 2);
+    hitList = [];
+  }
+
   async function load3d() {
     history.replaceState(null, "", e3dHash());
     syncLinks();
-    const qs = new URLSearchParams({ x: xDim, y: yDim, limit, project: S.project, model: S.model, since: "all", start: valueOf("start"), end: valueOf("end"), idle: S.idle });
+    if (!lastData && !asTable) canvasMsg("Loading...");
+    if (asTable) tblWrap.replaceChildren(skeleton("table"));
+    const qs = new URLSearchParams({ x: xDim, y: yDim, limit, source: S.source, project: S.project, model: S.model, since: "all", start: valueOf("start"), end: valueOf("end"), idle: S.idle });
     try {
       const res = await (await fetch("/api/explore3d?" + qs.toString())).json();
       if (myGen !== gen) return;
-      if (res.error) return fail(res.error);
+      if (res.error) { if (!asTable) canvasMsg("Error: " + res.error); else tblWrap.replaceChildren(el("p", "msg", "Error: " + res.error)); return fail(res.error); }
       lastData = Object.assign(res, { xd: xDim, yd: yDim }); hoverIdx = -1; selCell = null; tipBox.hidden = true;
       canvas.setAttribute("aria-label", "3D token chart: " + res.x_labels.length + " by " + res.y_labels.length + ", total " + fmtNum(res.total_tokens) + " tokens.");
       if (asTable) renderTableView(); else draw();
-    } catch (e) { if (myGen === gen) fail(e); }
+    } catch (e) { if (myGen === gen) { if (!asTable) canvasMsg("Error: " + (e.message || e)); else tblWrap.replaceChildren(el("p", "msg", "Error: " + (e.message || e))); fail(e); } }
   }
 
   // Pointers: one drags (rotate, or pan with right/middle/Shift or the Drag toggle); two pinch to zoom and pan.
@@ -1560,7 +1577,7 @@ const GLOSSARY = {
   est_tool_and_skill_listings: ["Tokens", "Estimate, from listing characters divided by 4, of the tool and skill listings in the first step."],
   median_input_incl_cache_per_prompt: ["Tokens", "The middle value, over a setup's sessions, of input plus cache read plus cache write, divided by prompts."],
   median_output_per_prompt: ["Tokens", "The middle value, over a setup's sessions, of output divided by prompts."],
-  sessions: ["Counts", "Number of sessions: one run of Claude Code from start to finish."],
+  sessions: ["Counts", "Number of sessions: one run of a tool from start to finish."],
   prompts: ["Counts", "Number of prompts you typed."],
   messages: ["Counts", "Number of model replies in the log."],
   steps: ["Counts", "Number of steps: one model response within a turn, the unit that work activities are given to."],
@@ -1607,7 +1624,8 @@ const GLOSSARY = {
   coarse_steps: ["Work classification", "Steps decided from the first word of a Bash command only, because the full command was not stored."],
   series: ["Work classification", "The name of the line or bar segment in a chart."],
   type: ["Work classification", "The type of subagent, such as explorer or worker."],
-  project: ["Names and dates", "The project, which is the folder Claude Code ran in."],
+  project: ["Names and dates", "The project, which is the folder the tool ran in."],
+  source: ["Names and dates", "Which tool wrote the session transcript, such as Claude Code, Gemini CLI or Antigravity."],
   model: ["Names and dates", "The model that answered."],
   main_model: ["Names and dates", "The model a session used the most."],
   session: ["Names and dates", "The first characters of a session id."],
@@ -1620,6 +1638,7 @@ const GLOSSARY = {
 // The filters and the other options, with the URL keys that carry them. Pages that use each one are found from the dashboards.
 const OPTIONS = [
   ["period", "Period", "The dates to look at. Last 7, 30 or 90 days count today and the days before it, in your local time. All time has no limits. A custom range runs from the first to the last day you pick, both included.", "period, start, end"],
+  ["source", "Tool", "Only sessions from one tool (Claude Code, Gemini CLI or Antigravity). All shows every tool.", "source"],
   ["project", "Project", "Only sessions from one project. All shows every project.", "project"],
   ["model", "Model", "Only sessions in which this model was used.", "model"],
   ["setup", "Setup", "Only sessions that started with one setup (see Setups under Names). Used on Compare.", "setup"],
@@ -1733,7 +1752,7 @@ function showSelftest() {
 }
 
 /* ---- compare page ---- */
-const SIDE_KEYS = ["project", "model", "setup"];
+const SIDE_KEYS = ["source", "project", "model", "setup"];
 let C = null;
 const okVar = (n, v) => !!cfg.vars[n] && cfg.vars[n].options.some(o => o.value === v);
 function readSide(p, pre, fb) {
@@ -1750,8 +1769,8 @@ function readSide(p, pre, fb) {
 function readCompare(q) {
   const p = new URLSearchParams(q);
   S = readState(p, (n, v) => v !== null && okVar(n, v), []);
-  const b = readSide(p, "b.", { period: S.period, start: S.start || "", end: S.end || "", project: S.project, model: S.model, setup: "all" });
-  return { a: readSide(p, "a.", { period: "previous", start: "", end: "", project: b.project, model: b.model, setup: b.setup }), b };
+  const b = readSide(p, "b.", { period: S.period, start: S.start || "", end: S.end || "", source: S.source, project: S.project, model: S.model, setup: "all" });
+  return { a: readSide(p, "a.", { period: "previous", start: "", end: "", source: b.source, project: b.project, model: b.model, setup: b.setup }), b };
 }
 const sideRange = (s, other) => s.period === "previous" ? previousRange(rangeFor(other, new Date())) : rangeFor(s, new Date());
 function compareHash() {
@@ -1770,7 +1789,7 @@ function compareHref() {
   if (!pg || !S) return "";
   const q = new URLSearchParams({ "b.period": S.period });
   if (S.period === "custom") { q.set("b.start", S.start); q.set("b.end", S.end); }
-  q.set("b.project", S.project); q.set("b.model", S.model); q.set("b.setup", "all"); q.set("a.period", "previous");
+  q.set("b.source", S.source); q.set("b.project", S.project); q.set("b.model", S.model); q.set("b.setup", "all"); q.set("a.period", "previous");
   if (S.idle !== DEFAULTS.idle) q.set("idle", S.idle);
   return "#/" + encodeURIComponent(pg.slug) + "?" + q;
 }
@@ -1810,7 +1829,7 @@ function loadCompare() {
   const qs = (p, s, other) => {
     const r = sideRange(s, other);
     return new URLSearchParams({ d: dash.name, p: p.title, start: r ? r.start : "all", end: r ? r.end : "all", since: "all",
-      project: s.project, model: s.model, setup: s.setup, idle: S.idle });
+      source: s.source, project: s.project, model: s.model, setup: s.setup, idle: S.idle });
   };
   const jobs = dash.panels.filter(p => !p.hidden).map(p => {
     const sec = el("section", "panel w-" + (p.width || "full")), body = el("div", "pbody");
@@ -1844,7 +1863,7 @@ function showCompare(q) {
     notes.textContent = "A: " + txt(ra) + ". B: " + txt(rb) + ". Difference is B minus A." + (C.a.period === "previous" && !ra ? " No previous period for All time." : "");
   }
   function refresh(reload) {
-    S.period = C.b.period; S.start = C.b.start; S.end = C.b.end; S.project = C.b.project; S.model = C.b.model;
+    S.period = C.b.period; S.start = C.b.start; S.end = C.b.end; S.source = C.b.source; S.project = C.b.project; S.model = C.b.model;
     history.replaceState(null, "", compareHash()); syncLinks();
     rcs.forEach(f => f && f());
     ranges(); if (reload) loadCompare();

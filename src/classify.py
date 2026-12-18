@@ -8,8 +8,8 @@ import tomllib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-EDIT_TOOLS = {"Edit", "Write", "NotebookEdit"}
-VERSION = 1  # raise when classification code changes meaning, so old turns are reclassified
+EDIT_TOOLS = {"Edit", "Write", "NotebookEdit", "edit_file", "write_file", "replace"}
+VERSION = 2  # raise when classification code changes meaning, so old turns are reclassified
 KEYS = {"name", "tools", "only_tools", "paths", "skills", "bash"}
 
 

@@ -11,12 +11,15 @@ from pathlib import Path
 from classify import RulesError, hit
 
 HERE = Path(__file__).resolve().parent
-VERSION = 1  # raise when classification code changes meaning, so old steps are reclassified
+VERSION = 2  # raise when classification code changes meaning, so old steps are reclassified
 KEYS = {"activity", "tools", "paths", "bash", "skills", "write"}
 REQUIRED = ("1.1", "2.1", "4.1", "4.4", "5.1", "5.4")
 ID = re.compile(r"[0-9]+\.[0-9]+")
 DEBUG_FROM = {"1.2", "1.3", "3.1", "3.2", "4.3", "5.3"}  # rule activities that a failed command can turn into 4.4
-SEEN_TOOLS = {"Edit", "Write", "NotebookEdit"}
+SEEN_TOOLS = {"Edit", "Write", "NotebookEdit", "edit_file", "write_file", "replace"}
+WRITE_TOOLS = {"Write", "write_file"}
+READ_TOOLS = {"Read", "read_file", "read_many_files"}
+SHELL_TOOLS = {"Bash", "run_command", "run_shell_command"}
 
 
 def load_rules(path=None):
@@ -87,9 +90,9 @@ def mark_writes(steps):
     seen = set()
     for s in steps:
         for c in s["calls"]:
-            if c["name"] == "Write":
+            if c["name"] in WRITE_TOOLS:
                 c["write"] = "update" if c["path"] in seen else "create"
-            if c["path"] and (c["name"] in SEEN_TOOLS or (c["name"] == "Read" and not c["err"])):
+            if c["path"] and (c["name"] in SEEN_TOOLS or (c["name"] in READ_TOOLS and not c["err"])):
                 seen.add(c["path"])
 
 
@@ -113,7 +116,7 @@ def classify_steps(cfg, steps, listing=()):
         p = before[i]
         if p is None or steps[p]["turn"] != s["turn"]:
             continue
-        failed = any(c["name"] == "Bash" and c["err"] and
+        failed = any(c["name"] in SHELL_TOOLS and c["err"] and
                      (lambda k: k is None or rules[k]["activity"] not in ("1.2", "1.3"))(rule_index(rules, [c])) for c in steps[p]["calls"])
         if failed and (rule_act[i] in DEBUG_FROM or (rule_act[i] is None and last[key(s)] != i)):
             act[i], basis[i] = "4.4", "proxy"
@@ -121,7 +124,7 @@ def classify_steps(cfg, steps, listing=()):
     test_globs = [r["paths"] for r in rules if r["activity"] == "4.2" and "paths" in r]
     later = set()
     for i in range(n - 1, -1, -1):
-        reads = [c for c in steps[i]["calls"] if c["name"] == "Read"]
+        reads = [c for c in steps[i]["calls"] if c["name"] in READ_TOOLS]
         if rule_act[i] == "1.3" and act[i] == "1.3" and key(steps[i]) in later and reads \
                 and all(any(hit(g, [c["path"]]) for g in test_globs) for c in reads):
             act[i], basis[i] = "4.1", "proxy"
@@ -177,7 +180,7 @@ def classify(conn, cfg, sessions=None):
             for mid, name, path, cmd, head, skill, err in conn.execute(
                     "SELECT message_id, name, file_path, bash_cmd, bash_head, skill, is_error FROM tool_calls WHERE session_id=? ORDER BY rowid", (sid,)):
                 calls.setdefault(mid, []).append(dict(name=name, path=path, cmd=cmd or head, skill=skill, err=err, write=None,
-                                                      coarse=name == "Bash" and cmd is None and head is not None))
+                                                      coarse=name in SHELL_TOOLS and cmd is None and head is not None))
             steps = []
             for mid, agent, ts, i, o, cr, cw, think in conn.execute(
                     "SELECT message_id, agent_id, ts, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, thinking_tokens"
