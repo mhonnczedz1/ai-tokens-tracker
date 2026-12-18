@@ -43,7 +43,8 @@ Add `--no-import` to skip the import of new transcript lines. Facts only: tokens
 - Project: the session's launch directory, worktrees folded into their repo root; NULL means none.
   Panels show the last path component (two when ambiguous); sessions.project holds the full path.
 - Variables (given with --var name=value, default all, work in --sql and --panel): project (path or last component),
-  model, since (whole days such as 7, or all; 7d also works), idle (whole seconds, default 300). In SQL they are named parameters such as `:project`.
+  model, since (whole days such as 7, or all; 7d also works), start and end (local dates YYYY-MM-DD, both inclusive),
+  session and setup (an id of letters, digits, and - _ . :), idle (whole seconds, default 300). In SQL they are named parameters such as `:project`.
   A repeated --var: the last wins. A panel that does not use a variable ignores it. Bad ids or values give an error naming the valid form.
 
 ## Example queries

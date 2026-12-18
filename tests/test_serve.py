@@ -52,6 +52,10 @@ try:
     sql = lambda s: req("POST", "/api/sql", {"sql": s})
     check("server binds 127.0.0.1", srv.server_address[0] == "127.0.0.1", srv.server_address)
     check("foreign Host header refused", req("GET", "/api/dashboards", host="evil.example:80")[0] == 403)
+    sc_code, sc = req("GET", "/api/schema")
+    check("/api/schema returns the SCHEMA.md text, and refuses a foreign Host or Origin",
+          sc_code == 200 and sc["text"] == serve.schema_text() and req("GET", "/api/schema", host="evil.example:80")[0] == 403
+          and req("GET", "/api/schema", headers={"Origin": "http://evil.example"})[0] == 403 and req("POST", "/api/schema", {})[0] == 404)
     ok_origin = {"Origin": "http://127.0.0.1:%d" % port}
     check("foreign Origin refused on GET and POST", req("GET", "/api/dashboards", headers={"Origin": "http://evil.example"})[0] == 403
           and req("POST", "/api/sql", {"sql": "SELECT 1"}, headers={"Origin": "http://127.0.0.1:1"})[0] == 403)
@@ -65,13 +69,13 @@ try:
           and "default-src 'self'" in req.last.getheader("Content-Security-Policy"))
     check("index.html served", status == 200 and b"<html" in page)
     html = open(os.path.join(src_dir, "index.html")).read()
-    check("index.html has no external URLs", not re.findall(r"https?://(?!127\.0\.0\.1|localhost)", html + open(os.path.join(src_dir, "serve.py")).read()))
+    check("index.html has no external URLs", not re.findall(r"https?://(?!127\.0\.0\.1|localhost|www\.w3\.org/2000/svg(?=[\"']))", html + open(os.path.join(src_dir, "serve.py")).read()))
 
     _, cfg = req("GET", "/api/dashboards")
     names = [d["name"] for d in cfg["dashboards"]]
-    check("shipped dashboards listed", names == ["Overview", "Projects", "Sessions", "Models", "Tools and MCP", "Skills", "Subagents", "Setups", "Work types", "Activities"], names)
+    check("shipped dashboards listed", names == ["Overview", "Activities", "Subagents", "Projects", "Models", "Tools and MCP", "Skills", "Setups", "Sessions", "Compare", "Work types", "Session detail"], names)
     check("project variable has a short label", {"value": "/work/demo", "label": "demo"} in cfg["vars"]["project"]["options"])
-    check("Overview uses project, since, idle, model", set(cfg["dashboards"][0]["vars"]) == {"project", "model", "since", "idle"})
+    check("Overview uses project, model, period (since, start, end), idle", set(cfg["dashboards"][0]["vars"]) == {"project", "model", "since", "start", "end", "idle"})
 
     gaps = []
     sql_by = {d["name"]: d["panels"] for d in serve.load_config()["dashboards"]}
@@ -82,7 +86,10 @@ try:
                     gaps.append((d["name"], p["title"], v))
     check("every panel uses every variable its dashboard shows", not gaps, gaps)
     _, mt = req("GET", "/api/panel?" + urlencode({"d": "Overview", "p": "Totals", "model": "no-such-model"}))
-    check("model dropdown filters Totals", mt["rows"][0][0] == 0, mt["rows"])
+    check("model dropdown filters Totals", mt["rows"][0][mt["columns"].index("sessions")] == 0, mt["rows"])
+    c3, r3 = req("GET", "/api/explore3d?" + urlencode({"x": "work_group", "y": "model", "limit": "10"}))
+    check("/api/explore3d returns 3D grid", c3 == 200 and r3["total_tokens"] > 0 and len(r3["cells"]) > 0, (c3, r3))
+    check("/api/explore3d rejects bad dimension", req("GET", "/api/explore3d?x=nope&y=model")[0] == 400)
     specific = {"project": "/work/demo", "model": "demo-model-a", "idle": "1800"}  # since stays "all": fixtures are old
     bad = []
     for d in cfg["dashboards"]:
@@ -104,7 +111,7 @@ try:
     check("active time follows idle variable", t["active_s"] == sum(r[3] for r in by_project)
           and t18["rows"][0][t18["columns"].index("active_s")] > t["active_s"], t18["rows"])
     _, inj = req("GET", "/api/panel?" + urlencode({"d": "Overview", "p": "Totals", "project": "x' OR '1'='1"}))
-    check("variables are bound, not formatted", inj["rows"][0][0] == 0, inj)
+    check("variables are bound, not formatted", inj["rows"][0][inj["columns"].index("sessions")] == 0, inj)
 
     n_messages = sqlite3.connect(db).execute("SELECT COUNT(*) FROM messages").fetchone()[0]
     code, r = sql("SELECT model, COUNT(*) FROM messages GROUP BY model")
@@ -145,7 +152,7 @@ try:
     _, cfg3 = req("GET", "/api/dashboards")
     ov = next(d for d in cfg3["dashboards"] if d["name"] == "Overview")
     check("user dashboards replace by name and add new ones", [p["title"] for p in ov["panels"]] == ["Mine"]
-          and "Extra" in [d["name"] for d in cfg3["dashboards"]] and len(cfg3["dashboards"]) == 11)
+          and "Extra" in [d["name"] for d in cfg3["dashboards"]] and len(cfg3["dashboards"]) == 13)
     with open(os.environ["TRACKER_DASHBOARDS"], "w") as f:
         f.write('[vars.v1]\nlabel = "x"\n[[dashboards]]\nname = "NoSql"\n[[dashboards.panels]]\ntitle = "a"\n'
                 '[[dashboards]]\nname = "NoPanels"\n[[dashboards]]\nname = "BadKind"\n[[dashboards.panels]]\ntitle = "b"\nsql = "SELECT 1"\nkind = "pie"\n'
@@ -158,7 +165,7 @@ try:
     with open(os.environ["TRACKER_DASHBOARDS"], "w") as f:
         f.write("this is = [not toml")
     code, cfg5 = req("GET", "/api/dashboards")
-    check("unparsable user file is reported, shipped kept", code == 200 and len(cfg5["errors"]) == 1 and len(cfg5["dashboards"]) == 10, cfg5["errors"])
+    check("unparsable user file is reported, shipped kept", code == 200 and len(cfg5["errors"]) == 1 and len(cfg5["dashboards"]) == 12, cfg5["errors"])
     os.remove(os.environ["TRACKER_DASHBOARDS"])
     srv.shutdown()
     hold = socket.socket()

@@ -4,6 +4,8 @@ from collections import Counter
 
 FILTER = """WITH f AS (SELECT * FROM sessions WHERE project IS NOT NULL
   AND (:since IS NULL OR started_at >= strftime('%s', 'now') - :since * 86400)
+  AND (:start IS NULL OR started_at >= CAST(strftime('%s', :start, 'utc') AS INTEGER))
+  AND (:end IS NULL OR started_at < COALESCE(CAST(strftime('%s', :end, '+1 day', 'utc') AS INTEGER), 9223372036854775807))
   AND (:project IS NULL OR project = :project OR project LIKE '%/' || :project))"""
 
 # One row per session: wall, active, and agent seconds plus token, tool, and skill totals.
@@ -94,7 +96,7 @@ def add_functions(conn):
 
 def params(since="all", project=None, idle=300):
     days = None if since == "all" else int(since.rstrip("d"))
-    return {"since": days, "project": project, "idle": idle}
+    return {"since": days, "start": None, "end": None, "project": project, "idle": idle}
 
 
 def session_times(conn, idle=300):
@@ -121,3 +123,68 @@ def report(conn, since="all", project=None, idle=300):
                     r[i] = names.get(r[i], r[i])
         out.append((title, heads, rows))
     return out
+
+
+EXPLORE_DIMS = {
+    "model": "Models",
+    "tool": "Tools / MCP",
+    "skill": "Skills",
+    "subagent": "Subagents",
+    "work_group": "Work Group",
+    "work_activity": "Work Activity",
+}
+
+
+def _dim_cte(tag, dim):
+    """Return CTE fragments assigning (message_id, val, w) for one axis, splitting multi-call steps evenly."""
+    if dim == "model":
+        return [f"d_{tag} AS (SELECT message_id, COALESCE(model, '(none)') AS val, 1.0 AS w FROM base_m)"]
+    if dim == "subagent":
+        return [f"d_{tag} AS (SELECT m.message_id, COALESCE(a.agent_type, '(main)') AS val, 1.0 AS w "
+                "FROM base_m m LEFT JOIN agents a ON a.agent_id = m.agent_id)"]
+    if dim == "work_group":
+        return [f"d_{tag} AS (SELECT m.message_id, COALESCE(wa.grp_name, 'Unclassified') AS val, 1.0 AS w "
+                "FROM base_m m LEFT JOIN step_work sw ON sw.message_id = m.message_id LEFT JOIN work_activities wa ON wa.id = sw.activity)"]
+    if dim == "work_activity":
+        return [f"d_{tag} AS (SELECT m.message_id, COALESCE(wa.id || ' ' || wa.name, 'unclassified Unclassified') AS val, 1.0 AS w "
+                "FROM base_m m LEFT JOIN step_work sw ON sw.message_id = m.message_id LEFT JOIN work_activities wa ON wa.id = sw.activity)"]
+    if dim == "tool":
+        return [
+            f"r_{tag} AS (SELECT m.message_id, CASE WHEN tc.tool_use_id IS NULL THEN '(no tool)' "
+            "WHEN tc.kind = 'mcp' THEN COALESCE(tc.mcp_server, '') || '/' || COALESCE(tc.mcp_tool, '') "
+            "ELSE tc.name END AS val FROM base_m m LEFT JOIN tool_calls tc ON tc.message_id = m.message_id)",
+            f"c_{tag} AS (SELECT message_id, COUNT(*) AS n FROM r_{tag} GROUP BY message_id)",
+            f"d_{tag} AS (SELECT r.message_id, r.val, 1.0 / c.n AS w FROM r_{tag} r JOIN c_{tag} c USING (message_id))",
+        ]
+    if dim == "skill":
+        return [
+            f"r_{tag} AS (SELECT m.message_id, CASE WHEN tc.tool_use_id IS NULL THEN '(no skill)' "
+            "ELSE COALESCE(tc.skill, '(unknown)') END AS val "
+            "FROM base_m m LEFT JOIN tool_calls tc ON tc.message_id = m.message_id AND tc.kind = 'skill')",
+            f"c_{tag} AS (SELECT message_id, COUNT(*) AS n FROM r_{tag} GROUP BY message_id)",
+            f"d_{tag} AS (SELECT r.message_id, r.val, 1.0 / c.n AS w FROM r_{tag} r JOIN c_{tag} c USING (message_id))",
+        ]
+    raise ValueError("unknown dimension: %s" % dim)
+
+
+def explore3d_sql(x_dim, y_dim):
+    """Read-only SQL returning (x, y, tokens, steps, agent_s) for any two EXPLORE_DIMS without double-counting."""
+    ctes = [
+        "fm AS (SELECT session_id FROM f WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model)))",
+        "base_m AS (SELECT m.message_id, m.input_tokens + m.output_tokens + m.cache_read_tokens + m.cache_write_tokens AS tok, "
+        "m.model, m.agent_id FROM messages m JOIN fm USING (session_id))",
+        "sg AS (SELECT session_id, ts, kind, ts - LAG(ts) OVER w AS gap, MAX(CASE WHEN kind = 'prompt' THEN ts END) OVER w AS turn_start "
+        "FROM activity WHERE session_id IN (SELECT session_id FROM fm) "
+        "WINDOW w AS (PARTITION BY session_id ORDER BY ts, rowid ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW))",
+        "so AS (SELECT (SELECT sw.message_id FROM step_work sw WHERE sw.session_id = sg.session_id AND sw.turn_start = sg.turn_start "
+        "AND sw.ts <= sg.ts ORDER BY sw.ts DESC, sw.message_id DESC LIMIT 1) AS message_id, gap "
+        "FROM sg WHERE turn_start IS NOT NULL AND kind != 'prompt' AND gap <= :idle)",
+        "mt AS (SELECT message_id, SUM(gap) AS agent_s FROM so WHERE message_id IS NOT NULL GROUP BY message_id)",
+    ] + _dim_cte("x", x_dim) + _dim_cte("y", y_dim)
+    return (
+        FILTER + ",\n" + ",\n".join(ctes) + "\n"
+        "SELECT d_x.val AS x, d_y.val AS y, SUM(base_m.tok * d_x.w * d_y.w) AS tokens, "
+        "SUM(d_x.w * d_y.w) AS steps, SUM(COALESCE(mt.agent_s, 0) * d_x.w * d_y.w) AS agent_s "
+        "FROM base_m LEFT JOIN mt USING (message_id) JOIN d_x USING (message_id) JOIN d_y USING (message_id) "
+        "GROUP BY d_x.val, d_y.val ORDER BY tokens DESC"
+    )

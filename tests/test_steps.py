@@ -236,7 +236,7 @@ check("worked example: basis shares (rule 88 s, proxy 37 s)", by == {"rule": 88,
 check("coarse is 0 for steps imported with bash_cmd", q("SELECT SUM(coarse) FROM step_work")[0][0] == 0)
 
 for idle in (300, 30):
-    agent = dict(conn.execute(queries.SESSIONS + " SELECT session_id, agent_s FROM s", {"since": None, "project": None, "idle": idle}).fetchall())
+    agent = dict(conn.execute(queries.SESSIONS + " SELECT session_id, agent_s FROM s", queries.params(idle=idle)).fetchall())
     mine = {sid: sum(x[2] for x in steps.step_time(conn, sid, idle)) for sid in agent}
     check("step time sums to agent_s for every session at idle %d" % idle, mine == agent and len(agent) == 4, (mine, agent))
 tk = q("SELECT SUM(label_input + label_cached), SUM(label_output + COALESCE(label_reasoning, 0)) FROM step_tokens")[0]
@@ -280,7 +280,7 @@ tr("import")  # shipped rules again
 
 # ---- CL-3.1 & CL-3.2: {steps}, queries.STEPS, Activities dashboard -------------------------------------------
 def run_steps_sql(idle=300, project=None, model=None):
-    p = {"since": None, "project": project, "model": model, "idle": idle}
+    p = dict(queries.params(project=project, idle=idle), model=model)
     return conn.execute(queries.STEPS + " SELECT activity, SUM(agent_s) FROM st GROUP BY activity", p).fetchall()
 
 check("CL-3.1: queries.STEPS matches sessW at idle 300 and idle 30",
@@ -288,8 +288,8 @@ check("CL-3.1: queries.STEPS matches sessW at idle 300 and idle 30",
       and sum(dict(run_steps_sql(30, "/work/w")).values()) == 65
       and dict(run_steps_sql(30, "/work/w")).get("4.3") == 10, (run_steps_sql(300, "/work/w"), run_steps_sql(30, "/work/w")))
 st_all = dict(conn.execute(queries.STEPS + " SELECT session_id, SUM(agent_s) FROM st GROUP BY session_id",
-                           {"since": None, "project": None, "model": None, "idle": 300}).fetchall())
-sess_all = dict(conn.execute(queries.SESSIONS + " SELECT session_id, agent_s FROM s", {"since": None, "project": None, "idle": 300}).fetchall())
+                           dict(queries.params(idle=300), model=None)).fetchall())
+sess_all = dict(conn.execute(queries.SESSIONS + " SELECT session_id, agent_s FROM s", queries.params(idle=300)).fetchall())
 check("CL-3.1: {steps} agent_s equals {sessions} agent_s for every session", st_all == sess_all, (st_all, sess_all))
 
 cfg_d = serve.load_config()

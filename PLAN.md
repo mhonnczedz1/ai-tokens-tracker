@@ -1,6 +1,6 @@
 # ai_agent_tracker: spec, plan, tracker
 
-Status: Phases 1 to 4 and Phase 5b (step-level classification) done and committed. Phase 5 (MCP server) was dropped by the user. Remaining: merge the branches.
+Status: Phases 1 to 4 and Phase 5b (step-level classification) done and committed on `main`. Phase 5 (MCP server) was dropped by the user. Phase 6 (UI upgrade) is in progress on branch `tracker-ui`: UI-1 is built and uncommitted, waiting for the human checkpoint UI-1.7; UI-2 to UI-5 are not started. An unplanned Explore 3D page is built and tested (EX-1 to EX-3) with labels, docs, and a checkpoint open (EX-4 to EX-6); see its section. Remaining after that: merge `tracker-ui`.
 
 ## Intent and why
 People tune their AI coding agent setup (skills, plugins, MCP servers, CLAUDE.md, model, effort) without numbers. This tool is "Splunk for agent logs": it turns local agent transcripts into clean, queryable data (tokens, time, tool calls, MCP calls, skill use) so the user can compare setups themselves. The tool reports facts. It never judges a setup.
@@ -121,6 +121,8 @@ claude-code-setup/
       fixtures.py    builds synthetic transcript trees in a temp dir
       test_ingest.py, test_report.py, test_serve.py, test_classify.py, test_query.py, test_steps.py
       sanity_real.py, sanity_steps.py manual checks on real logs, aggregates only
+      test_ui.py (no sockets, no browser), ui_demo.toml, sanity_ui.py (Phase 6)
+      Explore 3D (Phase 6 extra): queries.explore3d_sql, serve.run_explore3d, the explore-3d page in index.html
 ```
 The notification tool shares no code, no state, and no install step with `tracker/`. No hooks are added.
 
@@ -469,6 +471,510 @@ Skipped on purpose: new chart kinds, a per-step table, caching, tuning the `{ste
 3. Text-only steps: 2.1 mid-turn, 5.4 as the last step of a turn.
 4. Defaults kept: `Agent` launches 2.3, 4.4 only the step right after an error, all MCP calls 1.4.
 
+### Phase 6: UI upgrade
+
+Status: UI-1 to UI-5 and the Explore 3D page are built and checked on branch `tracker-ui` (uncommitted, held for the user). Final review done (medium effort, one reviewer): 8 findings, 3 fixed (NULL tool names breaking Explore 3D, all-digit or zero-padded session and setup ids bound as numbers, and a test for each); not applicable or left as is: a start date SQLite cannot convert (SQLite handles year 0001, so it does not reproduce), `queries.params()` not supplying `:model`, Explore 3D ignoring `:setup` (the page does not offer it), a literal "Other" label colliding with the fold bucket, the duplicated step CTEs in Explore 3D, the page-name lambda, and repeated `options_sql` queries per request. Still open: `test_serve.py` has not run since UI-2 (no sockets in the build sandbox). Plan approved by the user; this section is the live tracker for it. Open questions are resolved at the end of this document.
+
+#### Intent and why
+The dashboard works, but it is plain: tabs, raw tables, one bar chart, and 11 equal stat tiles. To learn what their agents did, users have to read SQL-style column names (`agent_s`, `cache_write`). The goal is that, a few seconds after opening the dashboard, a user can answer: how much time and how many tokens did my agents use, on what kind of work, in which projects and with which models, using which skills and MCP tools. From there they can dig in, or compare two periods or two setups. The dashboard reports facts only and never judges.
+
+#### Goals
+- Overview answers three questions at a glance, without clicking: (1) totals and trend: agent time, active time, tokens, sessions, and prompts for the period, a per-day trend, and the difference to the previous period of the same length; (2) work breakdown: share of time and tokens by work type, project, and model; (3) skills and MCP: which skills, MCP servers, and tools were used, how often, and how many errors.
+- Pages with plain-language names in a left sidebar, one shared filter bar, and linkable views (state kept in the URL hash).
+- Agent time and active time shown side by side with equal weight wherever time appears, each with a one-line definition. Wall time is secondary.
+- Readable numbers (35.1M, 3h 12m), with exact values on hover and in "Copy table".
+- A Compare page: two periods or two setups side by side, with raw numbers and plain differences.
+- A Sessions page with a detail drawer for each session.
+- SQL on its own page, with example queries and the schema guide.
+- Panels stay config-driven in `dashboards.toml`, and existing files keep working.
+
+#### Non-goals
+- Saving dashboards or edits from the UI, drag-and-drop layout, theming, or a light/dark toggle (the page follows the system setting).
+- CSV or image export ("Copy table" gives exact tab-separated text).
+- Chart types beyond lines, stacked bars, and share bars (no pies, heatmaps, scatter plots, or maps).
+- Per-message or per-file views, subagent trees, or search across sessions.
+- New data: no change to DB tables and no new imported fields.
+- A JS test runner, a bundler, or a build step.
+
+#### Anti-goals (must never happen; same as the Anti-goals above, plus the UI rules)
+- No ranking, scoring, "better" or "worse" labels, "efficient", or recommendations. No good/bad colors (no red or green on numbers), no arrows that imply a direction is good, no thresholds, no targets.
+- No dollar amounts and no cost estimates.
+- No network access: no CDN, web fonts, remote images, or remote scripts. The server binds to 127.0.0.1 only.
+- No non-stdlib Python dependency and no JS library.
+- No writes to the DB from the dashboard path.
+- No weakening of the security in `serve.py`: Host and Origin checks, CSP, nosniff, read-only connection, authorizer, 5,000-row cap, 30 s timeout, and body size limit all stay.
+
+#### Constraints
+- Python 3.11+ stdlib only. Vanilla JS in the single file `src/index.html`. Charts are inline SVG drawn by JS. No external assets and no build step.
+- Ordering is neutral: by volume (descending, then by name), by name, or by time.
+- Public repo rules: no personal paths, project names, or internal service names in any file. Fixtures are synthetic. Real-data checks print aggregates only. No em dashes or en dashes in any file.
+- Backward compatible:
+  - Every existing `Dashboard/Panel` id keeps working in `tracker query --panel` and `/api/panel`, with the same columns. Columns may be added or reordered, never removed or renamed.
+  - Existing user `dashboards.toml` files load and render unchanged.
+  - `/api/sql` and `tracker report` output do not change.
+- Text that comes from data or config is set with `textContent` or SVG text nodes, never `innerHTML`. User TOML `help` strings and project names are untrusted.
+- Tests are standalone scripts (`python3 -I tracker/tests/test_x.py`, printing ok or FAIL per case, exit 1 on failure). The implementing agents cannot open ports, so every automated check runs without sockets or a browser. The user's machine can run the server.
+
+#### Decisions
+**Made by the user:**
+- A major UI upgrade with no particular design direction: usable, easy to read, numbers easy to make sense of.
+- Overview answers totals and trend, work breakdown, and skills and MCP use at a glance. Recent sessions are not on Overview.
+- A side-by-side Compare page for two date ranges or two setups, with raw numbers and plain differences, never good/bad colors or labels.
+- Agent time and active time shown equally everywhere time appears, labeled in plain language with a one-line explanation. Wall time is secondary.
+- SQL lives on its own page.
+- Headline "Tokens" is all four kinds added up (input, output, cache read, cache write), with the split shown beneath.
+- The default period is Last 30 days.
+- Session detail opens as a right-side drawer over the Sessions list, not as its own page.
+
+**Calls made by me ([mine], each can be overruled):**
+- [mine] Left sidebar pages: Overview, Work, Projects, Models, Tools and skills, Setups, Sessions, Compare, then user dashboards, then SQL below a divider.
+- [mine] One shared filter bar: period, project, model, plus the idle cutoff under "More". It stays as the user moves between pages and is kept in the URL hash.
+- [mine] Charts are inline SVG drawn by vanilla JS, with no chart library.
+- [mine] Panels stay in `dashboards.toml`. New kinds `trend`, `stacked`, and `share`, plus optional display fields. An optional `page` field maps dashboards to sidebar pages, so existing panel ids keep working.
+- [mine] Numbers are compact, with exact values on hover. One formatting table (below) is both the spec and the test data.
+- [mine] Color only separates categories (chart series), using a colorblind-safe palette. Light and dark follow the system.
+- [mine] Periods are local calendar days ("Last 7 days" = today and the 6 days before), set through two new variables, `start` and `end`. `since` stays for the CLI and for old dashboards. The default period is Last 30 days (confirmed by the user).
+- [mine] Per-day charts put each session on the local day it started, so the daily values add up to the totals.
+- [mine] The "time by model" breakdown uses each session's main model (`session_setup.model`). Exact tokens per model stay in the table on the Models page.
+- [mine] The drawer is linkable: `#/sessions?session=<id>` opens it on load, and the browser Back button closes it.
+- [mine] Old panels that a new panel replaces get `hidden = true`: they are no longer drawn but can still be queried. These are `Overview/Output tokens per day` and `Sessions/Latest 100 sessions`.
+- [mine] Work happens on a new branch `tracker-ui`, created from `tracker-phase-4`. Changes stay uncommitted until a phase review.
+
+#### Information architecture
+For each page: the questions it answers, its panels (kind and width), and the filters it uses. A filter that a page does not use is shown disabled, with the note "not used on this page". When a page has several dashboards, each dashboard name is a section heading.
+
+Shell (all pages):
+```
++-----------------+---------------------------------------------------------------+
+| > Overview      | Period [Last 30 days v] Project [all v] Model [all v] [More v] |
+|   Work          | Dec 1 to Dec 30 (30 days)                        Reset         |
+|   Projects      +---------------------------------------------------------------+
+|   Models        | Page title (h1)                                                |
+|   Tools and     | panels in a grid: full, half, or third width                   |
+|   skills        |                                                                |
+|   Setups        |                                                                |
+|   Sessions      |                                                                |
+|   Compare       |                                                                |
+|   (user pages)  |                                                                |
+|   ----- SQL     |                                                                |
++-----------------+---------------------------------------------------------------+
+```
+
+##### Overview (dashboard "Overview")
+Questions: how much agent time, active time, tokens, sessions, and prompts this period; how that compares to the previous period and how it moved day by day; where it went (work type, project, model); which skills, MCP servers, and tools were used, how often, and with how many errors. Filters: period, project, model, idle.
+- `Totals` (stat, full, `big = 5`, `delta = true`): large tiles for agent time, active time, tokens, sessions, and prompts. Each tile also shows "Previous 30 days: X" and the difference "+Y (+Z%)". A details line below the tiles lists input, output, cache read, cache write, tool calls, MCP calls, skill uses, and wall time. There is a link "Compare with previous period".
+- `Time per day` (trend, half): agent time and active time as two lines. `Tokens per day` (stacked, half): input, output, cache read, cache write. The legend toggles each series and shows its total for the period.
+- `Work types`, `Projects`, `Models` (share, third each): agent time, active time, and tokens, each with its percent of the total.
+- `Skills` (uses, sessions), `MCP servers` (calls, errors, sessions), `Tools` (calls, errors) (share, third each). Every Overview panel uses `:model`, meaning "sessions that used that model", as Totals does today.
+```
+| Agent time | Active time | Tokens | Sessions | Prompts |  each with the previous period
+| input 1.2M, output 3.4M, cache read 30.1M, cache write 2M, ... wall time 61h  |
+| Time per day (2 lines)           | Tokens per day (stacked bars)              |
+| Work types      | Projects       | Models (main model)                        |
+| Skills          | MCP servers    | Tools                                      |
+```
+
+##### Work (dashboards "Work types" and "Subagents")
+Questions: what kind of work took the time and tokens, how it moved day by day, and which subagents ran. Filters: period, project, model, idle (Subagents uses only period and project).
+- `Share by work type` (share, half: agent time, active time, tokens, turns). `Agent time per day by work type` (stacked, half, long form). `Time and tokens per work type` (existing table, gains an `active_s` column). `By subagent type` (existing table).
+```
+| Share by work type (rows, bars)  | Agent time per day by work type (stacked) |
+| Time and tokens per work type (table)                                        |
+| By subagent type (table)                                                     |
+```
+
+##### Projects (dashboard "Projects") and Models (dashboard "Models")
+Projects questions: which projects took the time and tokens, and how many sessions and prompts each had. Filters: period, project, idle. Panels: `Share by project` (share, full) and `By project` (existing table).
+Models questions: which models were used, how many tokens each, and how much session time ran under each main model. Filters: period, project, model, idle. Panels: `Share by main model` (share, full, help line "Grouped by each session's main model") and `By model` (existing table, with exact tokens per model).
+```
+| Share by project / main model (rows: label, agent, active, tokens with bars)  |
+| By project / By model (table)                                                |
+```
+
+##### Tools and skills (dashboards "Tools and MCP" and "Skills")
+Questions: which tools, MCP servers, MCP tools, and skills were used, how often, with how many errors, and which loaded items were used at all. Filters: period, project.
+- `MCP servers` (new share, half). `Tool calls (top 100)` (kind becomes share, half). `MCP calls` (kind becomes share, label "server / tool"). `Loaded vs used` (table, on both dashboards). `Skill uses` (kind becomes share, gains a `uses` column).
+```
+| MCP servers (share)           | Tool calls (share)                            |
+| MCP calls (share)             | Loaded vs used (table)                        |
+| Skill uses (share)            | Loaded vs used (table)                        |
+```
+
+##### Setups (dashboard "Setups")
+Questions: which setups ran, when the setup changed and what changed, and what each setup used. Filters: period, project, model, idle. Panels: the three existing tables, each with a `help` line. No new charts.
+
+##### Sessions, Compare, SQL
+See the page specs below.
+
+#### Panel kinds and dashboards.toml schema
+Kinds in `serve.KINDS`: `table`, `bar`, `stat` (existing) and `trend`, `stacked`, `share` (new).
+
+| Kind | SQL shape | Drawn as |
+|---|---|---|
+| table | any | table; click a header to sort; "Copy table" |
+| bar | label, value | the share renderer, without percents |
+| stat | one row | tiles: the first `big` columns large, the rest on a details line; `delta` adds the previous period |
+| trend | `day_local`, then numeric series; or long form `day_local, series, value` | lines over days; missing days filled with 0; y axis starts at 0 |
+| stacked | same as trend | stacked bars per day; past 8 series, the rest fold into "Other" |
+| share | leading text columns (joined " / " as the label), then numeric columns | a table with bars inside the cells; `pct` columns show the value, a muted percent of the column total, and a 4 px bar under them; other columns show only the value; rows stay in SQL order; the first 8 rows show, then "Show all (N more)" |
+
+Every chart kind (trend, stacked, share, bar) has a "Table" toggle that shows the same rows as a table with "Copy table".
+
+New optional fields. All have defaults, and unknown fields are still ignored as today.
+
+| Field | On | Values | Default |
+|---|---|---|---|
+| page | dashboard | sidebar page name | the dashboard name |
+| hidden | dashboard or panel | true: not drawn, still queryable | false |
+| width | panel | full, half, third | full |
+| help | panel | one line of text shown under the title | none |
+| big | stat panel | integer >= 1 | all columns |
+| delta | stat panel | true or false | false |
+| pct | share panel | list of column names | the first numeric column |
+
+`bad_dashboard` validates these fields, and its messages name the dashboard and the panel, as today. A bad user entry is skipped and listed in `errors`. `describe` passes the fields to the page with defaults filled in. `options_sql` may return two columns: value and label.
+
+Before (this keeps working unchanged after the phase):
+```toml
+[[dashboards]]
+name = "Work types"
+[[dashboards.panels]]
+title = "Time and tokens per work type"
+kind = "table"
+sql = """..."""
+```
+After:
+```toml
+[[dashboards]]
+name = "Work types"
+page = "Work"            # sidebar page; Subagents also sets page = "Work"
+[[dashboards.panels]]
+title = "Share by work type"
+kind = "share"
+width = "half"
+help = "Agent time, active time, and tokens per kind of work."
+pct = ["agent_s", "active_s", "tokens"]
+sql = """..."""
+```
+
+New variables in the shipped `dashboards.toml`. Each defaults to "all", which binds NULL.
+- `start`, `end`: local dates `YYYY-MM-DD`, both inclusive. `queries.FILTER` adds `AND (:start IS NULL OR started_at >= CAST(strftime('%s', :start, 'utc') AS INTEGER)) AND (:end IS NULL OR started_at < CAST(strftime('%s', :end, '+1 day', 'utc') AS INTEGER))`. The CAST is required because SQLite sorts every number before every text value. `queries.params` binds both as None, so `tracker report` does not change. `serve.one_value` accepts "all" or a real date (`datetime.date.fromisoformat`); anything else raises a ValueError that names the expected form.
+- `session`: a full session id. Used only by "Session detail", the hidden dashboard behind the Sessions drawer.
+- `setup`: a setup id. Used only by "Compare". Its `options_sql` returns `setup_id` plus a label such as `ab12cd34, model, effort, 12 sessions, from 2026-11-02`.
+
+The page handles `since`, `start`, `end`, `idle`, `session`, and `setup` itself. On a page whose panels use `:since` but not `:start` (an old user dashboard), the Period control stays enabled and the presets send `since` as whole days (7, 30, 90; All time sends "all"); Custom dates is disabled there with a note. On pages that use `:start`, `since` is always "all". Any other variable a page uses (for example in a user dashboard) gets a plain dropdown in the filter bar.
+
+#### Filter bar and URL state
+- Period: Last 7 days, Last 30 days (default), Last 90 days, All time, or Custom dates (two native date inputs). A preset of N days sets `start` = today minus (N - 1) and `end` = today, in local calendar days. Do day math with `new Date(y, m - 1, d + n)`, never by adding milliseconds. All time sends `start` and `end` as "all". `since` follows the rule in the line above (only old `:since` pages receive days).
+- Project and Model: selects filled from the `/api/dashboards` options. Projects show their short names.
+- More: a `<details>` popover, not a modal. It holds the idle cutoff (1, 5 (default), 15, or 30 minutes) and the line "Pauses longer than this are not counted in agent or active time."
+- A summary line under the bar ("Dec 1 to Dec 30 (30 days)") and a Reset link that restores the defaults.
+- Previous period (for `delta` on Overview): the same number of days, ending the day before `start`. All time has no previous period, and the tiles say "No previous period for All time".
+- Hash format:
+  - `#/<page-slug>?period=30&project=<value>&model=<value>&idle=300`. The slug is the page name, lowercased, with spaces turned into `-`.
+  - Custom dates add `start=` and `end=`. An open Sessions drawer adds `session=`.
+  - Compare uses `a.period`, `a.start`, `a.end`, `a.project`, `a.model`, `a.setup`, and the same keys with `b.`.
+- History: a filter change replaces the hash (`history.replaceState`). A page change pushes a new entry, so Back moves between pages. `hashchange` re-renders. Unknown keys are ignored, and invalid values fall back to the defaults.
+
+#### Number and time formatting rules
+The formatters are one pure block in `index.html` between `/* format:begin */` and `/* format:end */`. The block has no DOM access and no `Intl` or `toLocaleString`, so it gives the same output in every JS engine. The cases below are also stored in `<script type="application/json" id="format-cases">` as `[rule, input, expected]` entries. A `title` attribute always carries the exact value.
+
+| Rule | Applies to | Input | Shown | Hover |
+|---|---|---|---|---|
+| dur | columns ending in `_s` | 0, 45, 245, 2040, 11527, 400000 | 0s, 45s, 4m 5s, 34m, 3h 12m, 111h | `3h 12m 7s (11,527 s)` |
+| num | other numbers | 987, 9876, 35104, 350400, 999950, 35104222, 1234567890 | 987, 9,876, 35.1K, 350K, 1M, 35.1M, 1.2B | exact, grouped: `35,104,222` |
+| pct | share percent | 0, 0.004, 0.4237, 1 | 0%, <1%, 42%, 100% | one decimal: `42.4%` |
+| diff | Compare and delta | +720 s, -45 s, 0, +1500000 | +12m, -45s, 0, +1.5M | exact, signed |
+| chg | percent change | A=10 B=12; A=0 B=5; A=0 B=0 | +20%, n/a (A is 0), 0% | none |
+| day | `day_local` | 2026-12-07 | Dec 7 | Mon 2026-12-07 |
+| dt | columns ending in `_local` | 2026-12-07 14:05:09 | Dec 7 14:05 | the full value |
+| id | `session_id`, `setup` | a full id | the first 8 characters (session_id opens its detail drawer) | the full id |
+| null | any | null | blank in tables, 0 in tiles | none |
+| label | column names | `agent_s`, `cache_read`, `mcp_calls` | Agent time, Cache read, MCP calls | none |
+
+Rounding:
+- Below 100 of a unit, show one decimal; at 100 or more, none. Drop a trailing ".0". A value that rounds up to 1000 moves to the next unit (999,950 shows as 1M).
+- Durations: under 1 min, seconds; under 10 min, minutes and seconds; under 1 h, minutes; under 100 h, hours and minutes; otherwise hours.
+- Negative values follow the same rules with a leading "-" (ASCII hyphen-minus).
+
+Tables, tiles, and charts use these rules. The SQL page shows raw values. "Copy table" always copies exact raw values as tab-separated text.
+
+Time terms live in one `TERMS` object in the JS. Every label, tooltip, and the key line under the Overview tiles uses it:
+- Agent time: "Time the agent spent working on your prompts. Pauses longer than the idle cutoff are left out."
+- Active time: "Time with any activity in the session, the agent's or yours (reading, typing). Pauses longer than the idle cutoff are left out."
+- Wall time: "From the first to the last event of a session, pauses included."
+
+Agent time and active time always appear as a pair, at the same size, agent first. Wall time appears only in details lines, tables, and Compare.
+
+#### Visual system
+Plain and familiar: the tool should get out of the way of the task.
+- Type: the system UI sans for everything; `ui-monospace` only for SQL and ids. A fixed rem scale with a ratio of about 1.2, in px: 12 (axis labels, footnotes), 13 (tables, labels), 14 (body), 16 (panel titles), 20 (page title), 28 (large tile values). Tabular numerals on every number. Weights 400 and 600 only.
+- Spacing: a 4 px base (4, 8, 12, 16, 24, 32). 24 between panels, 12 to 16 inside a panel, more space above a heading than below it.
+- Color roles are CSS custom properties, with light and dark values switched by `prefers-color-scheme`:
+  - `--bg`, `--surface` (panels), `--surface-2` (sidebar, table header), `--text`, `--text-muted`, `--border`.
+  - `--accent`: only for the current page, the focus ring, the primary button, and selected controls.
+  - `--state-error`: only for request and SQL errors, never for data.
+  - `--series-1` to `--series-8`: a colorblind-safe categorical set (for example the Okabe-Ito order, without yellow on light backgrounds).
+- Contrast: text and muted text at least 4.5:1 on their surfaces; series colors and the focus ring at least 3:1 against `--surface`. A test checks this from the CSS.
+- Series colors (and non-color cues for lines: a dash pattern and marker shape per color index, so series are never told apart by color alone): fixed by name where known (agent time `--series-1`, active time `--series-2`, input, output, cache read, cache write `--series-3` to `--series-6`), otherwise assigned in order of first appearance. A name keeps the same color everywhere on a page. Share bars use one neutral color, because their rows are already labeled.
+- Charts: the y axis starts at 0, with 3 to 5 light gridlines and formatted tick labels. X labels are thinned to fit. No 3D (except the Explore 3D page, see its section), gradients, shadows, or entrance animation. Lines are 2 px; bars have a 1 px gap. On hover or keyboard focus, a vertical guide and a tooltip list every series for that day (formatted, plus exact). The legend sits under the chart; clicking an item hides or shows that series (`aria-pressed`). Chart height is 220 px; width follows the panel.
+- States:
+  - Loading: a static skeleton block at the panel's height (no spinner, no shimmer).
+  - Empty: a message that names the active filters, such as "No sessions match: Last 7 days, project demo. Try All time or another project."
+  - Error: the error text, the line "This panel's SQL is in dashboards.toml", and a Retry button.
+  - `/api/dashboards` errors show in a banner, as today.
+- Keyboard and screen readers:
+  - A skip link to the main content; the sidebar is a `<nav>` of real links; `<main>` has one `<h1>`; panels are `<section>` elements with headings in order.
+  - Every control has a visible focus ring (2 px accent, 2 px offset).
+  - Sortable headers are buttons with `aria-sort`.
+  - Charts are focusable, with `role="img"` and an `aria-label` summary (series, days, totals). Arrow keys move the day guide. The Table toggle is the full alternative.
+  - Loading and "Copy table" feedback go to one polite `aria-live` region.
+  - Time terms show their definition on hover and on focus (a `data-help` tooltip) and through `aria-describedby`.
+- Motion: hover and focus color changes take at most 150 ms, and there is no motion under `prefers-reduced-motion: reduce`.
+- Layout:
+  - Content is at most 1600 px wide.
+  - At 1400 px and wider, `third` panels are one third wide. From 1100 to 1399 px, `third` and `half` panels are both half width. Under 1100 px, every panel is full width. Under 900 px, the sidebar becomes a top bar of wrapping links.
+  - Tables scroll inside their panel, never the whole page. The layout must work at 200% zoom on a 1280 px screen.
+- Left to the implementer: exact hex values (within the contrast test), sidebar width, the tick algorithm, tooltip placement, skeleton shapes, and empty-state hint wording (within the rules above). No icons: text labels only.
+
+#### Compare page spec
+Question: how did two periods, or two setups, differ in time, tokens, and activity?
+- Controls: two filter rows labeled A and B, each with period (same presets plus Custom dates), project, model, and setup ("all" or one setup). The idle cutoff is shared, under More. Defaults: B is the current filter bar, and A is the same filters for the previous period. On this page these rows replace the global filter bar.
+- Dashboard "Compare". Its panels all use `:setup`, `:model`, and `{sessions}` or `{filter}`:
+  - `Totals`: sessions, prompts, agent_s, active_s, wall_s, tokens, input, output, cache_read, cache_write, tool_calls, mcp_calls, skill_uses, subagent_runs.
+  - `Per prompt`: total divided by prompts for agent time, active time, tokens, and output.
+  - `Work types`: work_type, agent_s, active_s, tokens.
+  - `Skills and MCP servers used`: name ("skill: x" or "mcp: y") and calls.
+- Each panel runs twice (with the A variables and with the B variables). The panel kind is ignored here:
+  - A one-row result becomes one row per metric: Metric, A, B, Difference (B minus A), Change (the `chg` rule).
+  - A many-row result is joined on the label column (the union of both sides) and ordered by the A plus B total of the first numeric column, then by name. Each numeric column gets A, B, and B minus A. A label missing on one side shows 0 there.
+- Neutral by design: differences use the same color and weight as other numbers, with an explicit sign. No arrows, no colors, and no words like up, down, better, or worse. A header line says "Difference is B minus A."
+- Skipped: more than two sides, per-tool comparison, statistical tests, and charts on Compare.
+```
+| A: Period [Previous 30 days v] Project [all v] Model [all v] Setup [all v]   |
+| B: Period [Last 30 days v]     Project [all v] Model [all v] Setup [all v]   |
+| Difference is B minus A.                                                      |
+| Metric      | A        | B        | Difference | Change                       |
+| Agent time  | 21h 4m   | 24h 10m  | +3h 6m     | +15%                         |
+| Work type   | A agent | B agent | Diff | A tokens | B tokens | Diff            |
+```
+
+#### Sessions page spec
+- List: a new panel `Sessions` (table, full). Columns: session_id (a link), started_local, project, main model, prompts, agent_s, active_s, wall_s, tokens, output, tool_calls, mcp_calls, skill_uses, and work types (distinct names, comma separated). It shows the latest 200 sessions under the filters, newest first; clicking a header sorts. The old `Latest 100 sessions` panel stays, hidden.
+- Detail drawer: clicking a row opens a right-side drawer over the list. The session_id cell is a real link-styled button, so the keyboard can open it; the whole row is also clickable with the mouse.
+  - Markup and focus: the drawer has `role="dialog"`, `aria-modal="true"`, and `aria-labelledby` pointing at its heading ("Session ab12cd34, demo, Dec 7 14:05"). On open, focus moves into the drawer (its heading) and Tab stays inside it. On close, focus returns to the row's session_id link that opened it.
+  - Closing: a Close button and the Esc key close it. Clicking the dimmed list area also closes it. The list stays visible behind the drawer and keeps its scroll position and sort.
+  - Width: the smaller of 720 px and 100% of the screen; under 900 px it is full width.
+  - URL: opening sets `#/sessions?session=<id>` (a new history entry), the same hash opens the drawer on load, and the browser Back button closes it. Close and Esc use Back when the drawer was opened in this visit, otherwise they replace the hash without `session`. A `session` value that matches no session shows the drawer with the message "No session with this id matches the filters."
+  - Filters: changing a filter while the drawer is open keeps it open; the drawer ignores Period, Project, and Model and uses only `:session` and `:idle`.
+  - Content: a hidden dashboard "Session detail", whose panels use only `:session` and `:idle` (no `{filter}`). All panels are full width inside the drawer:
+    - `Summary` (stat, `big = 4`): agent time, active time, tokens, prompts. The details line has wall time, input, output, cache read, cache write, tool calls, MCP calls, skill uses, project, start time, main model, and setup.
+    - `Turns` (table): turn start (local time), work type, agent_s, active_s, tokens, output, tool calls, errors, and tools (up to 5 distinct names). The agent time cell has a bar inside it.
+    - `Tools used` (share): tool, calls, errors.
+- Skipped: a separate detail page, a graphical turn timeline, the subagent tree, per-message rows, file paths, and prompt text (never stored).
+```
+| Sessions list (stays visible, keeps scroll)     | Session ab12cd34, demo, Dec 7 14:05   [Close] |
+| session | started | project | agent | ...       | Agent time | Active time | Tokens | Prompts    |
+| ab12cd34 | Dec 7 14:05 | demo | 12m | ...        | (details line)                                |
+| ...                                             | Turns (table: start, type, agent [bar], ...)  |
+|                                                 | Tools used (share)                            |
+```
+
+#### SQL page spec
+- A monospace text area, a Run button (also Ctrl+Enter or Cmd+Enter), and the note "One read-only SELECT or WITH statement, up to 5,000 rows, 30 s". It posts to `/api/sql`, which does not change.
+- Results: a table of raw values (not compacted), sortable, with "Copy table", the row count, and a note when the result was cut at 5,000 rows.
+- Examples: buttons built from the fenced `sql` blocks in `SCHEMA.md`, each labeled with the line above its block. A click fills the text area.
+- Schema guide: a collapsible section showing `SCHEMA.md` as preformatted text, fetched from a new `GET /api/schema`.
+- The last query is kept in `sessionStorage`, not in the hash, because long SQL does not belong in a URL.
+- Skipped: syntax highlighting, autocomplete, `{filter}` placeholders in the text area, saved queries.
+```
+| SQL                                                    Schema guide [show]   |
+| Examples: [Tokens by project] [MCP and skill use] [Setup changes] ...        |
+| [ text area                                                              ]   |
+| [Run]  One read-only SELECT or WITH statement, up to 5,000 rows, 30 s        |
+| results table (raw values)                                 [Copy table]      |
+```
+
+#### Backend changes
+- `queries.py`: `FILTER` gains the `start` and `end` clauses; `params()` binds both as None.
+- `serve.py`:
+  - `KINDS` adds trend, stacked, and share.
+  - `bad_dashboard` and `bad_var` validate the new fields.
+  - `describe` passes the display fields and supports two-column `options_sql`.
+  - `one_value` validates `start` and `end`.
+  - New `GET /api/schema` returns `{"text": <SCHEMA.md>}` through the same handler, so the Host and Origin checks, headers, and error handling apply. No other endpoint changes.
+- `dashboards.toml`: the new variables, the new and changed panels listed above, `page` fields, dashboards reordered by page (`load_config` keeps file order), and header comments that document the kinds and fields.
+- Unchanged: `/api/panel`, `/api/sql`, `/api/dashboards` (fields are only added), `tracker query` (panel ids and JSON shape), `tracker report`, the CSP and every limit, and the read-only connection and authorizer.
+- Performance: Overview sends about 10 panel requests, including the previous period, and each `{sessions}` query scans `activity`. UI-2.4 measures this on real data. No caching unless the user asks for it.
+
+#### Plan and tracker
+- Execution: Sonnet at medium effort, with one reviewer per task. Run commands from the repo root.
+- "Tests pass" means `test_ui.py` plus the existing socket-free tests (`test_ingest`, `test_report`, `test_classify`, `test_query`). `test_serve.py` runs where sockets are allowed (the user's machine).
+- When dashboards are added or reordered, update the name list and the dashboard counts (9 and 10) in `test_serve.py`.
+- Human checkpoint command: `python3 tracker/src/tracker.py serve`.
+- Before every commit, check the staged files: no DB, logs, screenshots, or real data.
+
+New test files:
+- `tracker/tests/test_ui.py`: no sockets and no browser. Covers the config schema, panel SQL on the fixtures, HTML sanity (including the drawer markup from UI-3), the format cases, and contrast.
+- `tracker/tests/ui_demo.toml`: a user dashboards file with one panel of each kind, used by the tests and by the UI-1 checkpoint.
+- `tracker/tests/sanity_ui.py`: a manual check. It imports real transcripts into a temp DB, runs every shipped panel through `serve.run_panel`, and prints only row counts, seconds per panel, and invariant results.
+
+Tests set `TZ=UTC` (and call `time.tzset()`) before opening the DB. The fixture sessions start on 2026-01-01.
+
+##### UI-1: shell, filters, formatters, chart primitives
+Skipped on purpose: new shipped panels (UI-2 and later), Compare, the Sessions drawer, and SQL examples.
+- [x] UI-1.1 Variables `start`, `end`, `session`, `setup` (see Backend changes). Check, in `test_ui.py` on the fixture DB: `start=end=2026-01-01` keeps every fixture session and `start=2026-01-02` gives 0; `start=2026-02-30` and `end=12/01/2026` raise a ValueError that names the form; `all` binds None. `test_report.py` and `test_query.py` pass unchanged.
+- [x] UI-1.2 Kinds and fields in `serve.py` (`KINDS`, validation, `describe`, two-column `options_sql`). Check, in `test_ui.py`: the shipped config has no errors; a user file with `width = "huge"`, `big = 0`, `pct = "x"`, and `hidden = "yes"` is rejected with messages that name the dashboard and panel; an old-style user file (no new fields) loads and `describe` gives `page` = the dashboard name, `width` = full, `hidden` = false; `ui_demo.toml` loads with no errors and each of its panels runs through `serve.run_panel`.
+- [x] UI-1.3 New `index.html` shell:
+  - Sidebar built from `page`, with hidden dashboards left out and SQL last.
+  - Filter bar and hash state, panel grid by `width`, `help` lines, and filters disabled with "not used on this page".
+  - Renderers for the existing kinds: table (sort and "Copy table"), bar, and stat (with `big`).
+  - The old SQL box moved, as is, to the SQL page.
+
+  Check, in `test_ui.py`: no `https?://` URL other than 127.0.0.1 and localhost in `index.html` or `serve.py`; no `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`, `new Function`, `<link`, `<img`, or `src=`; the JS `RENDERERS` keys equal `serve.KINDS`; no em dashes or en dashes.
+- [x] UI-1.4 Formatters: the format block, `format-cases`, `TERMS`, and a `#/selftest` route that runs the cases and prints ok or FAIL for each one. Check, in `test_ui.py`: the cases JSON parses, every rule in the formatting table has a case, and every example in that table is present. If `node` or `osascript -l JavaScript` exists, the format block runs on every case and all pass; otherwise the test prints "skip: no JS engine".
+- [x] UI-1.5 Chart primitives: the trend, stacked, and share renderers (SVG built with `createElementNS`), legend toggles, tooltip, arrow keys, the Table toggle, series colors, and folding past 8 series. Check, in `test_ui.py`: the light and dark custom properties parse; text and muted text are at least 4.5:1, and series 1 to 8 and the focus ring at least 3:1 against `--surface`; `prefers-reduced-motion` is present.
+- [x] UI-1.6 States: skeleton, empty (naming the filters), panel error with Retry, and the banner. Check: `test_ui.py` finds the empty-state and error strings, and the tests pass.
+- [x] UI-1.7 Human checkpoint (driven in a browser: self-test 57 of 57 ok, filters and hash restore, Back, popover, dark mode all pass; found and fixed the line-chart legend icons stretching to chart size, with a `test_ui.py` check; hover tooltip values, Table toggle, Copy table, and Tab order were not checked). From the repo root, run `TRACKER_DASHBOARDS=tracker/tests/ui_demo.toml python3 tracker/src/tracker.py serve`. Look at:
+  - The sidebar lists the shipped pages plus "UI demo", with SQL last.
+  - Changing Period, Project, or Model changes the numbers and the URL hash, and reloading that URL restores them. Back returns to the previous page.
+  - Every demo kind draws: lines, stacked bars with legend toggles, and share rows with percents and "Show all".
+  - Hovering over a chart day shows exact values.
+  - Tab reaches every control, with a visible focus ring.
+  - Switching the system to dark mode switches the colors.
+  - `#/selftest` shows all ok.
+  - The Table toggle and Copy table work on a chart, a share, and a table. A filter a page does not use is disabled with a note.
+  - The More popover holds the idle cutoff and closes with Esc.
+
+  Then the phase review and a commit (code, tests, tracker).
+
+Choices made in UI-1:
+- Because `queries.FILTER` now reads `:start` and `:end`, every shipped dashboard lists `start` and `end` (and `since`) among its variables. The page owns those three plus `idle`, `project`, and `model`. `test_serve.py` expects the Overview variable set `{project, model, since, start, end, idle}`.
+- `session` and `setup` are shipped variables, but no shipped panel uses them yet, so the filter bar only shows a plain dropdown for them on a user dashboard that does. `session` has the single option "all". `setup` uses the new two-column `options_sql`.
+- The SVG namespace identifier (`http://www.w3.org/2000/svg`, never fetched) is the only URL left in `index.html`. The "no external URLs" checks in `test_ui.py` and `test_serve.py` allow exactly that string.
+- Rules the plan left open: a duration drops zero parts ("5m", not "5m 0s"); numbers below 10,000 show grouped exact digits; the `diff` hover is the signed exact duration or number; `chg` shows one decimal only when the change is under 1%; bar panels scale to the largest value, share panels to the column total.
+- Share bars use `--bar`, one neutral color. Series 8 is a near-black (light) or near-white (dark) so it differs from series 1 in lightness, which keeps it distinct under color-vision deficiency and "Other" (folded series) is a separate gray, `--series-other`.
+- The Sessions drawer, the SQL examples, delta tiles, and the previous period are later phases. `delta` is validated and passed through `describe` but not drawn yet.
+- Review fixes applied to UI-1 (before the human checkpoint):
+  - Controls are built once per panel (Table toggle, Show all, legends), so keyboard focus stays; the chart and table views are cached, so legend choices and table sort survive a Table toggle.
+  - Chart readout: arrow keys announce the day's values through the live region; Esc dismisses the tooltip; the tooltip can be hovered (it sits against the current day's edge); the aria-label points to the Table button.
+  - Old `:since` panels: see the `since` rule in Filter bar and URL state. `test_ui.py` runs an old-style `:since` panel without `{filter}`.
+  - Name lookups use `Map` (series colors, time terms); tests use series named `constructor`, `toString`, `hasOwnProperty`, `__proto__`.
+  - The day axis is padded to the selected period (All time shows only days with data); lone and isolated points get markers.
+  - Hash routing: slugs are URI-encoded, a bad escape never throws, built-in names (`sql`, `selftest`) are reserved and clashing page names get a numeric suffix; `page` is trimmed and page names that differ only by case are one page (server and page agree).
+  - Date inputs: From must not follow To, both are required; invalid input shows a message with `aria-invalid`; the inputs are disabled where Period is. Idle must be one of the offered options.
+  - Palette and lines: series 8 changed for color-vision safety; lines also differ by dash pattern and marker shape.
+  - Table header help sits on the sort button (`data-help` and `aria-describedby`), with no focusable element inside the button.
+  - Formatter edges: non-numbers give "n/a", no "-0" or "+0s", 9999.6 and 10000 both show 10K, a missing or zero baseline gives "n/a" for `chg`, garbage dates are returned as typed, and tick labels never repeat.
+  - Safari and layout: details marker rule, More closes when focus leaves it, a reserved chart height (no shift after the skeleton), no bar stroke below 4 px per day, and the SQL page ignores stale results.
+  - `serve.py`: a NULL label in a two-column `options_sql` falls back to the value (a NULL value is dropped); `end=9999-12-31` keeps every session; `describe` marks a panel `limited` when its SQL has a LIMIT.
+  - Share percents on a LIMITed query are shares of the shown rows. Such panels (the Tool calls, MCP calls, and Skill uses shares in UI-2 and UI-3) show the note "Percentages are shares of the shown rows"; no extra SQL is added.
+  - Tests: `index.html` has a second pure block (`state:begin` to `state:end`) covering hash round trips, period math across month, leap-year, and clock-change days (run under three time zones), series fill, single and all-zero series, and folding; `test_ui.py` runs it under `node` and prints "SKIP" when `node` is missing. It also scans for inline event attributes, `javascript:`, and `@import`.
+- The JS renderers were smoke-run under `node` against a throwaway DOM stub (not part of the repo) because no browser could be opened; the format block runs on every case under `node` in `test_ui.py`.
+
+##### UI-2: Overview and Work
+Skipped on purpose: drill-down links from Overview rows, and per-day charts on other pages.
+- [x] UI-2.1 (built; `test_serve.py` still needs a run outside this sandbox, which blocks binding a port) Overview panels (see Information architecture): `Totals` reordered with `tokens` and `wall_s` added, `big = 5`, `delta = true`; `Time per day` and `Tokens per day`; shares for work types, projects, main models, skills, MCP servers, and tools; `Output tokens per day` hidden; the two `test_serve.py` checks that read `rows[0][0]` changed to read `sessions` by name. Check, in `test_ui.py`, at the defaults and at `model=demo-model-a`:
+  - The per-day agent and active sums equal `Totals`, and the per-day token sums equal `Totals.tokens`.
+  - The project share sums equal `Totals`. The work type share sums, including the outside-turns remainder, equal the agent and active time in `Totals`.
+  - Every panel uses every variable its dashboard shows, except idle (a socket-free copy of the `test_serve.py` rule).
+- [x] UI-2.2 (built; checked in a browser on real data for Last 30 days, Last 7 days, and All time; `previousRange` has JS tests across month, leap-day, year-end and clock-change cases) Stat delta: a second request for the previous period; tile text "Previous 30 days: X" and "+Y (+Z%)" following the `diff` and `chg` rules, none for All time; the details line and the time key line under the tiles. Check: the tests pass, and the UI-2.5 checkpoint.
+- [x] UI-2.3 (narrowed after decision 14: the Work page is Activities then Subagents; `Share by group` became a share and `Agent time per day by group` became stacked, with `agent_s` as its value column, in place of the work type panels below; Subagents moved onto the Work page and now honors the model filter; `grp_name` and `label_*` columns get readable headers; checked in a browser; the originally planned work type panels are not built) Work page: `page = "Work"` on Work types and Subagents, with the dashboards reordered by page; `active_s` added to `Time and tokens per work type` (the outside-turns row gets total active time minus the turn sum); `Share by work type`; `Agent time per day by work type` (long form, by turn start day). Check: in `test_ui.py`, the work type active and agent columns add up to `Overview/Totals`, and the stacked sums equal the share's agent total. `test_classify.py` passes.
+- [x] UI-2.4 (result, real logs, 422 sessions, 3,258 prompts: every invariant from 2.1 and 2.3 holds at All time and for Last 30 days, with no panel errors; import and classify 23.7 s; seconds per panel all under 1; Overview in total 1.8 s at All time and 1.7 s for Last 30 days, Work page 2.7 s and 2.4 s; on the live server all Overview panels finish in about 2 s in parallel, about 4 s with the previous-period requests; the first browser load once took up to about 10 s, which did not reproduce and is probably a cold disk cache or the start-up import (unverified)) `sanity_ui.py` on real data, at the defaults and for Last 30 days. Pass: every invariant from 2.1 and 2.3 holds and no panel errors. Record the seconds per panel here (no names). If the Overview total is over 10 s, report it in the phase review; do not optimize unasked.
+- [x] UI-2.5 (driven in a browser: Agent time and Active time tiles are the same size with hover definitions, previous-period lines show and disappear on All time, shares show percents, no red, green, or arrow, Work page charts and tables render; the tiles and both charts end at 793 px in a 900 px window, which is borderline once browser chrome is subtracted) Human checkpoint (`python3 tracker/src/tracker.py serve`). Look at:
+  - The tiles and both charts fit without scrolling on a 1440 x 900 screen.
+  - The agent time and active time tiles are the same size, and hovering over their labels shows the definitions.
+  - The previous-period lines show, and disappear on All time.
+  - The per-day bars look consistent with the tiles.
+  - The work type, project, model, skill, MCP, and tool shares show percents.
+  - There is no red, green, or arrow anywhere.
+  - The charts and tables on the Work page.
+
+  Then the phase review and a commit.
+
+##### UI-3: Projects, Models, Tools and skills, Setups, Sessions
+Skipped on purpose: per-project and per-model trend charts, and a setup diff view beyond the existing table.
+- [x] UI-3.1 (built; share sums equal Overview/Totals at the defaults, project=/work/demo, and model=demo-model-a) `Share by project` and `Share by main model`. Check: in `test_ui.py`, the share sums equal `Overview/Totals` at the defaults and at `project=/work/demo`.
+- [x] UI-3.2 (built; Tools and MCP and Skills share the page Tools and skills; panel ids unchanged) Tools and skills: `page` on both dashboards; the new `MCP servers` share; `Tool calls (top 100)`, `MCP calls`, and `Skill uses` (plus its `uses` column) become shares. Check: `test_query.py` passes unchanged (ids and values); in `test_ui.py`, the MCP servers calls equal the `MCP calls` total.
+- [x] UI-3.3 (built; help lines on all three Setups panels, and `prev_setup` also uses the id format) Setups: `help` lines, widths, and the `id` format rule for `setup`. Check: the tests pass.
+- [x] UI-3.4 (built; the drawer is wired through the `session` hash key. Notes: the session id cell opens the drawer on any table with a `session_id` column; a `session` or `setup` value must be an id of letters, digits, and - _ . : (checked in `serve.one_value`); the Turns panel is a share so its agent time cell has a bar) The Sessions list and the Session detail drawer (see Sessions page spec), with the `session` hash key, focus handling, and Back behavior. Check, in `test_ui.py`: the data checks are unchanged: at `session=sessA`, `Summary` tokens and times equal that session's `{sessions}` row, the `Turns` agent sum equals its agent_s, and the `Tools used` calls equal its tool calls; at `session=all` every detail panel returns 0 rows without an error; the detail panels use no variable other than `session` and `idle`. New: the drawer markup and JS in `index.html` contain `role="dialog"`, `aria-modal`, and `aria-labelledby`; a Close button; a key handler for Escape; code that returns focus to the opener; and a `hashchange` handler that closes the drawer when `session` leaves the hash.
+- [x] UI-3.5 (driven in a browser: drawer opens on the right with focus on its heading, the list keeps its scroll, Esc and Close return focus to the opener, reload and Back behave, filters keep it open, an unknown id shows the message; header sort and long-name hover were not checked) Human checkpoint. Look at:
+  - The shares and tables on each page.
+  - MCP labels read "server / tool".
+  - The Sessions list sorts when a header is clicked.
+  - Clicking a row opens the drawer on the right, and focus moves into it. The list stays visible and keeps its scroll.
+  - Esc and the Close button close the drawer, and focus returns to the row that opened it.
+  - Reloading a `#/sessions?session=<id>` URL opens the drawer. The browser Back button closes it.
+  - Changing a filter with the drawer open keeps it open.
+  - The bars in the turn table.
+  - A long project or tool name wraps or truncates, with the full text on hover.
+
+  Then the phase review and a commit.
+
+##### UI-4: Compare
+Skipped on purpose: three or more sides, charts, and saved comparisons.
+- [x] UI-4.1 (built; Compare/Totals equals Overview/Totals on the 13 shared columns at three settings and equals the sum over each of the 4 fixture setups; Per prompt equals totals divided by prompts) Compare dashboard panels with `:setup` (see Compare page spec), and the `setup` option labels. Check, in `test_ui.py`: at `setup=all`, `Compare/Totals` equals `Overview/Totals` on the shared columns; at the fixture setup id it equals the sum over that setup's sessions; `Per prompt` equals the totals divided by prompts.
+- [x] UI-4.2 (built; B defaults to the filter bar and A to the period before it, both sides live in `a.` and `b.` hash keys, `joinCompare` has node tests, the Overview tiles link to it, and the banned words check passes) Compare page: the A and B filter rows in the hash, the defaults, the two renderers, the difference rules, and the Overview link "Compare with previous period". Check, in `test_ui.py`: the banned words (`better`, `worse`, `improve`, `regress`, `efficient`, `score`, `rank`) do not appear as whole words in the visible text of `index.html` or `dashboards.toml`, and the format cases cover `diff` and `chg`.
+- [x] UI-4.3 (driven in a browser on real data: default previous-versus-current view, two setups with their own numbers, a label on one side shows 0 on the other, differences are signed with no color, reload restores both sides, All time says there is no previous period) Human checkpoint. Look at:
+  - The default view shows the previous period against the current one.
+  - Picking two setups shows their numbers.
+  - A label present on only one side shows 0 on the other.
+  - Differences read "B minus A", with signs and no color.
+  - The URL restores both sides.
+
+  Then the phase review and a commit.
+
+##### UI-5: SQL page, polish, accessibility, docs
+Skipped on purpose: screenshots in the docs, syntax highlighting, tuning for forced-colors mode, and print styles.
+- [x] UI-5.1 (built; the SQL page has examples built from SCHEMA.md, a schema guide, a saved last query, a row count, and Ctrl or Cmd+Enter; `GET /api/schema` is covered in `test_serve.py`, which could not run in this sandbox, and the running server predated it, so the page was checked in the browser with the schema fetch stubbed) The SQL page (see SQL page spec) and `GET /api/schema`. Check: in `test_ui.py`, the schema helper returns exactly the text of `SCHEMA.md` and its five example blocks parse into buttons (a regex over the same text); `test_serve.py` gains `/api/schema` requests (a foreign Host gets 403, the own Host gets 200).
+- [x] UI-5.2 (audited in a browser on every page: one h1, no heading jumps, one nav and one main, every control named, one polite live region, labeled chart images, no horizontal page scroll at 390 px and 640 px (200 percent zoom on 1280); the audit found the Explore 3D request bug below) Accessibility and polish pass against the Visual system list: landmarks, headings, focus, `aria-sort`, `aria-pressed`, `aria-live`, chart labels, zoom, and narrow widths. Check: `test_ui.py` finds the skip link, `<nav`, `<main`, `aria-sort`, `aria-live`, and `aria-describedby`; the rest is checked by hand in 5.4.
+- [x] UI-5.3 (README dashboard section with pages, filter bar, linkable views, the panel fields, and a before and after example; SCHEMA.md variables (stays under 80 lines); `dashboards.toml` header comments; no em or en dashes and no home paths under `tracker/`) Docs: the README dashboard section (pages, filter bar, linkable views, the new panel fields with the "After" example); the header comments in `dashboards.toml`; the new variables (`start`, `end`, `session`, `setup`) in `SCHEMA.md`, which stays under 80 lines; this tracker. Check: `test_query.py` passes (the SCHEMA rules and examples), `test_ui.py` finds no em dashes or en dashes under `tracker/`, and a grep of `tracker/` for the macOS home prefix finds nothing.
+- [x] UI-5.4 (driven in a browser: SQL example runs and Copy table puts exact values on the clipboard, Tab order, keyboard chart reading, no horizontal scroll at 640 px, top bar under 900 px, dark and light mode, `tracker query --list` still lists the old ids) Human checkpoint. Look at:
+  - The SQL page runs an example, and "Copy table" pastes exact numbers into a spreadsheet.
+  - The Tab order goes from the skip link through the sidebar, the filter bar, and the panels.
+  - A chart works with the keyboard alone.
+  - At 200% zoom on a 1280 px screen, the page has no horizontal scroll.
+  - Under 900 px, the sidebar becomes a top bar.
+  - Dark mode is readable.
+  - `tracker query --list` still lists the old ids.
+
+  Then the final review and a commit.
+
+#### Risks
+- Overview speed: about 10 window-function queries per load. UI-2.4 measures it; a fix comes later only if the user asks.
+- The JS has no automated tests beyond the format cases. The renderers stay small, and every phase ends with a human look.
+- Day boundaries use the local time zone in SQL and in the browser. Both run on the same machine, so they agree.
+
+### Explore 3D (added during Phase 6, written up after the fact)
+Status: built and tested, uncommitted. It was not in the original Phase 6 spec and was built without a plan; this section is the spec, so later work follows the same rules as everything else. The page is still being edited, so the description below follows the code as of this audit.
+
+#### Intent and why
+The shipped panels show one dimension at a time. Explore 3D lets the user pick any two of six dimensions and see tokens and agent time for every pair at once (for example Work Group by Model), to spot where the volume sits. Facts only, no ranking.
+
+#### Decisions
+- [mine] Exception to the "No 3D" chart rule in Visual system: only this page may use 3D, drawn on a `<canvas>` with no library and no network. Every other chart stays 2D. Overrule if you want it dropped.
+- [mine] Six dimensions (`queries.EXPLORE_DIMS`): model, tool (MCP shown as server/tool), skill, subagent, work group, work activity.
+- [mine] Height = total tokens (input + output + cache read + cache write). Color = agent time, as a heat scale with a legend. A step that has several tool calls or skills is split evenly across them, so no tokens are counted twice.
+- [mine] Per axis limit: top 8, 10, 12, or 20 by tokens, the rest folded into "Other".
+- [mine] Agent time counts only gaps that have an owning step. Gaps before the first step of a turn are dropped here, while the Activities panels give them to 1.1. On the fixtures this is 141 s against 145 s in `Overview/Totals`.
+- [mine] Filters used: project, model, period (as start and end dates), idle. State lives in the hash (`x`, `y`, `limit`).
+- Open question (unverified): the page sends `since=all` and relies on `start` and `end` for the period. Check at the checkpoint that "Last 30 days" really narrows the chart.
+
+#### Tasks
+- [x] EX-1 Backend: `EXPLORE_DIMS`, `explore3d_sql`, `serve.run_explore3d` (limit 1 to 50, `ValueError` on bad input), `GET /api/explore3d`. Check: in `test_ui.py`, all 36 dimension pairs give the `Overview/Totals` token total, every pair gives the same agent time (above 0, at most `Overview/Totals`), limit 1 folds into "Other", bad input raises; in `test_serve.py`, the endpoint returns a grid and rejects a bad dimension.
+- [x] EX-2 Page: sidebar entry before SQL; canvas with rotate (drag), pan (Shift or right drag, or the Pan toggle), zoom (wheel, + and -), Top view, Reset view; hover tooltip; arrow keys select cells and announce values; Table toggle with exact numbers; Swap X / Y.
+- [x] EX-3 Test repair (this audit): `test_ui.py` now runs the step classifier, so the 3D checks see real work groups and agent time (before, `step_work` was empty and every check passed with zero time); the pair check compares against `Overview/Totals`; `run_explore3d` keeps cells that carry agent time even when their tokens round to 0 (it dropped up to 2.7 s on the tool pairs).
+- [x] EX-4 (fixed; labels left of the floor centre run leftwards and the rest rightwards, with a 14 px offset, so the two edges no longer meet at the front corner; full names stay in the tooltip) Labels: axis labels overlap near the front corner and are cut off at the right edge (seen in a screenshot). Fix by thinning or angling the labels, or by showing the full name in the tooltip only. Check: `test_ui.py` still passes; the EX-6 look.
+- [x] EX-5 (README paragraph on dimensions, height and color, the even split, and unowned time) Docs: a README paragraph on the page (dimensions, height and color meaning, even split, unowned time); add "Explore 3D" to the dashboard section. Check: `test_query.py` passes, no em or en dashes, no home paths under `tracker/`.
+- [x] EX-6 (driven in a browser. The open question was real: the page sent `start=undefined&end=undefined` for every preset period, so the server answered 400 and the chart never drew. It now sends the real dates, with a regression check. Rotate, pan, zoom, Top view, Reset, and arrow keys were not re-checked in this pass) Human checkpoint (`python3 tracker/src/tracker.py serve`). Look at:
+  - Work Group by Model draws, and the labels are readable at the default view.
+  - Hover and arrow keys show tokens, time, and steps; Table matches the chart.
+  - Changing Period or Project changes the chart (the open question above).
+  - Dark mode is readable and the legend matches the colors.
+  - Rotate, pan, zoom, Top view, and Reset work with mouse and keyboard.
+
+  Then the phase review and a commit.
+
 ### Later, not planned in detail
 - Other agents via `tracker add` (write one usage row: agent, session, model, tokens, timestamps).
 - Context cost estimate (chars / 4 of listings and instructions) as an explicit "estimate" panel.
@@ -480,3 +986,11 @@ Skipped on purpose: new chart kinds, a per-step table, caching, tuning the `{ste
 4. Project = launch directory, worktrees folded into the repo root: yes (user).
 5. Import timing: at the start of every command, no hooks. Hooks are not the logging backbone: Claude Code already writes the transcripts, and the tracker only reads them. Running any command at least weekly beats the 30 day cleanup. An opt-in SessionEnd hook is a possible later extra, not planned.
 6. No dollar amounts and no Claude Code cost estimate. Numbers only (user).
+7. UI upgrade, headline "Tokens": all four kinds added up (input, output, cache read, cache write), with the split shown beneath (user).
+8. UI upgrade, default period: Last 30 days (user).
+9. UI upgrade, per-day charts: by the local day a session started, so daily values add up to the totals (plan default stands).
+10. UI upgrade, session detail: a right-side drawer over the Sessions list, linkable through `#/sessions?session=<id>` (user).
+11. UI upgrade, numbers in tables: compact, with exact values on hover and in "Copy table" (plan default stands).
+12. UI upgrade, replaced panels (`Overview/Output tokens per day`, `Sessions/Latest 100 sessions`): hidden, still queryable (plan default stands).
+13. UI upgrade, base branch: `tracker-ui` from `tracker-phase-4` (plan default stands).
+14. UI upgrade, the `Work types` dashboard stays hidden (user). The Work page keeps Activities and Subagents. UI-2.3 needs its scope revisited before it starts, because its panels were written for a visible `Work types` dashboard.

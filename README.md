@@ -29,6 +29,41 @@ Work types (plan writing, test writing, ...) come from rules in `src/work_types.
 
 Every command imports new transcript lines first, so there is no daemon and no hook. The database is `~/.claude/tracker/tracker.db` (override with `TRACKER_DB`); transcripts are read from `~/.claude/projects` (override with `TRACKER_SOURCE`). The tracker only reads `~/.claude`.
 
+## Dashboard
+
+`tracker serve` opens a local page (127.0.0.1 only, no network). The sidebar has these pages:
+
+- Overview: agent time, active time, tokens, sessions, and prompts for the period, each next to the previous period of the same length, plus time and tokens per day and shares by work type, project, main model, skill, MCP server, and tool.
+- Work: how time and tokens split across activities (from the step classifier), and subagent runs.
+- Projects, Models, Tools and skills, Setups: one share or table per question, as raw numbers.
+- Sessions: the latest 200 sessions. A session id (or its row) opens a drawer on the right with that session's totals, turns, and tools. Esc, Close, or Back closes it.
+- Compare: two filter rows, A and B (period, project, model, setup), run through the same panels. It shows both numbers and "Difference is B minus A", with no judgment. A starts as the period before B.
+- Explore 3D: see below.
+- SQL: one read-only SELECT or WITH statement (5,000 rows, 30 s), with example buttons and the schema guide from `src/SCHEMA.md`. The last query is kept for the browser session only.
+
+The filter bar is Period (last 7, 30, or 90 days, all time, or custom dates), Project, and Model. More holds the idle cutoff, which sets how long a pause still counts as time. A filter that a page does not use is disabled with a note. Every view is a link: the filters live in the URL after `#`, for example `#/overview?period=7&project=myapp`, so reloading, sharing, and the Back button restore it. Time terms (agent, active, wall) show their definition on hover and focus. Numbers are shortened in tiles and tables (hover for the exact value), and "Copy table" copies exact values.
+
+Explore 3D picks any two of six dimensions (model, tool, skill, subagent, work group, work activity) and draws every pair as a bar. Height is total tokens (input, output, cache read, cache write) and color is agent time. A step that made several tool calls or used several skills is split evenly across them, so nothing is counted twice. Agent time here counts only pauses that belong to a step, so it can be a little lower than the Overview figure (time before the first step of a turn has no step to carry it). Drag to rotate, Shift or right drag to pan, scroll or the + and - buttons to zoom, and the Table button shows the exact numbers.
+
+Panels come from `src/dashboards.toml`. Besides `title`, `kind`, and `sql`, a panel can set `width` (full, half, third), `help` (one line under the title), `hidden`, and for tiles `big` and `delta`, or for shares `pct`. A dashboard can set `page` to share a sidebar page with others. The kinds are table, bar, stat, trend, stacked, and share. Before and after, using the shares:
+
+```toml
+# before: a plain table
+[[dashboards.panels]]
+title = "By project"
+kind = "table"
+sql = """..."""
+
+# after: a share with bars and percents, half width
+[[dashboards.panels]]
+title = "Share by project"
+kind = "share"
+width = "half"
+help = "Agent time, active time, and tokens per project."
+pct = ["agent_s", "active_s", "tokens"]
+sql = """..."""
+```
+
 ## What is stored
 
 - Per response: model, token counts (input, output, thinking, cache read, cache write), timestamps, working directory, git branch, version.
@@ -51,7 +86,10 @@ python3 -I tracker/tests/test_report.py
 python3 -I tracker/tests/test_serve.py
 python3 -I tracker/tests/test_classify.py
 python3 -I tracker/tests/test_query.py
+python3 -I tracker/tests/test_steps.py
+python3 -I tracker/tests/test_ui.py      # no sockets or browser needed
 python3 -I tracker/tests/sanity_dashboard.py   # manual: dashboard Overview totals vs report totals on real transcripts
+python3 -I tracker/tests/sanity_ui.py     # manual: imports your real transcripts, runs the Overview and Work panels, prints invariants and seconds per panel only
 python3 -I tracker/tests/sanity_real.py   # manual: imports your real transcripts into a temp DB, prints totals only
 ```
 

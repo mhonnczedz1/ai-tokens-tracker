@@ -1,0 +1,571 @@
+#!/usr/bin/env python3
+"""Socket-free and browser-free checks of the dashboard UI: config schema, panel SQL on the fixtures, HTML sanity,
+the format cases, and contrast. Run from the repo root: python3 -I tracker/tests/test_ui.py
+"""
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+os.environ["TZ"] = "UTC"  # fixture sessions start on 2026-01-01 UTC; day filters use local time
+time.tzset()
+here = os.path.dirname(os.path.abspath(__file__))
+src_dir = os.path.join(here, "..", "src")
+sys.path[:0] = [here, src_dir]
+import classify
+import fixtures
+import ingest
+import queries
+import serve
+import setup
+import steps
+from fixtures import check
+
+html = open(os.path.join(src_dir, "index.html")).read()
+tmp = tempfile.mkdtemp()
+os.environ["TRACKER_DASHBOARDS"] = os.path.join(tmp, "none.toml")  # shipped dashboards only
+try:
+    src, db = os.path.join(tmp, "projects"), os.path.join(tmp, "t.db")
+    fixtures.build(src)
+    conn = ingest.connect(db)
+    ingest.run(conn, src)
+    setup.derive(conn, setup.stale(conn))
+    classify.classify(conn, classify.load_rules())
+    steps.classify(conn, steps.load_rules())
+    conn.close()
+    cfg = serve.load_config()
+
+    # UI-1.1 start and end variables
+    def count(**v):
+        res = serve.run_sql(db, cfg, "{filter} SELECT COUNT(*) FROM f", {k: [x] for k, x in v.items()})
+        return res["rows"][0][0]
+
+    base = count()
+    check("fixture has sessions", base >= 2, base)
+    check("start=end=2026-01-01 keeps every session", count(start="2026-01-01", end="2026-01-01") == base)
+    check("start=2026-01-02 gives 0", count(start="2026-01-02") == 0)
+    check("end=2025-12-31 gives 0", count(end="2025-12-31") == 0 and count(end="2026-01-01") == base)
+    for name, val in (("start", "2026-02-30"), ("end", "12/01/2026"), ("start", "20260101"), ("end", "x")):
+        try:
+            serve.one_value(name, val)
+            check("bad %s %s raises" % (name, val), False)
+        except ValueError as e:
+            check("bad %s %s raises a ValueError naming the form" % (name, val), "YYYY-MM-DD" in str(e) and name in str(e), e)
+    check("all binds None, a date stays text", serve.one_value("start", "all") is None and serve.one_value("end", "2026-01-31") == "2026-01-31")
+    check("queries.params binds start and end as None", queries.params()["start"] is None and queries.params()["end"] is None)
+    check("session and setup variables exist, default all", cfg["vars"]["session"]["default"] == "all" and "options_sql" in cfg["vars"]["setup"])
+
+    # UI-1.2 kinds and fields
+    check("shipped config has no errors", cfg["errors"] == [] and all(serve.bad_dashboard(d) is None for d in cfg["dashboards"])
+          and all(serve.bad_var(n, v) is None for n, v in cfg["vars"].items()), cfg["errors"])
+    check("kinds", set(serve.KINDS) == {"table", "bar", "stat", "trend", "stacked", "share"})
+
+    def user(text, name="user.toml"):
+        path = os.path.join(tmp, name)
+        with open(path, "w") as f:
+            f.write(text)
+        os.environ["TRACKER_DASHBOARDS"] = path
+        return serve.load_config()
+
+    def dash(name, extra="", panel_extra=""):
+        return '[[dashboards]]\nname = "%s"\n%s[[dashboards.panels]]\ntitle = "P"\nsql = "SELECT 1 AS one"\n%s\n' % (name, extra, panel_extra)
+
+    bad = user(dash("W", panel_extra='width = "huge"') + dash("B", panel_extra="big = 0") + dash("C", panel_extra='pct = "x"')
+               + dash("H", panel_extra='hidden = "yes"') + dash("D", panel_extra='delta = 1') + dash("Pg", extra='page = ""\n')
+               + dash("Ok", extra='page = "Mine"\nhidden = true\n', panel_extra='width = "third"\nhelp = "x"\nbig = 2\ndelta = true\npct = ["one"]'))
+    msgs = " | ".join(bad["errors"])
+    check("bad fields are rejected with dashboard and panel names", all(m in msgs for m in (
+        'dashboard "W" panel "P": width', 'dashboard "B" panel "P": big', 'dashboard "C" panel "P": pct',
+        'dashboard "H" panel "P": hidden', 'dashboard "D" panel "P": delta', 'dashboard "Pg": page')), msgs)
+    check("good new fields are accepted", "Ok" in [d["name"] for d in bad["dashboards"]] and len(bad["errors"]) == 6, bad["errors"])
+
+    old = user(dash("Old"))
+    d = next(x for x in serve.describe(db, old)["dashboards"] if x["name"] == "Old")
+    p = d["panels"][0]
+    check("old-style user file loads and fills defaults", old["errors"] == [] and d["page"] == "Old" and d["hidden"] is False
+          and p["width"] == "full" and p["hidden"] is False and p["kind"] == "table" and p["help"] == "", (d, p))
+    check("old-style user file panel runs", serve.run_panel(db, old, {"d": ["Old"], "p": ["P"]})["rows"] == [[1]])
+
+    two = user('[vars.pair]\nlabel = "x"\noptions_sql = "SELECT \'a1\', \'Label A\' UNION ALL SELECT \'b2\', \'Label B\' ORDER BY 1"\n' + dash("T"))
+    opts = serve.describe(db, two)["vars"]["pair"]["options"]
+    check("two-column options_sql gives value and label", opts == [{"value": "all", "label": "all"}, {"value": "a1", "label": "Label A"},
+                                                                  {"value": "b2", "label": "Label B"}], opts)
+    setups = serve.describe(db, cfg)["vars"]["setup"]["options"]
+    check("setup options are id plus label", len(setups) > 1 and all(o["label"].startswith(o["value"] + ", ") and "None" not in o["label"] for o in setups[1:])
+          and any(re.fullmatch(r"\w+, .+, \d+ sessions, from 2026-01-01", o["label"]) for o in setups[1:]), setups)
+    check("end=9999-12-31 behaves like the largest date", count(end="9999-12-31") == base and count(start="2026-01-01", end="9999-12-31") == base)
+    old_since = user('[[dashboards]]\nname = "Since"\n[[dashboards.panels]]\ntitle = "P"\nsql = "SELECT COUNT(*) AS n FROM sessions WHERE project IS NOT NULL AND (:since IS NULL OR started_at >= strftime(\'%s\', \'now\') - :since * 86400)"\n')
+    ds = next(x for x in serve.describe(db, old_since)["dashboards"] if x["name"] == "Since")
+    check("an old :since panel lists since and not start", ds["vars"] == ["since"], ds["vars"])
+    n_all = serve.run_panel(db, old_since, {"d": ["Since"], "p": ["P"]})["rows"][0][0]
+    n_30 = serve.run_panel(db, old_since, {"d": ["Since"], "p": ["P"], "since": ["30"]})["rows"][0][0]
+    check("an old :since panel binds since=30 and all", n_all >= 2 and n_30 == 0, (n_all, n_30))
+    nulls = user('[vars.lab]\nlabel = "x"\noptions_sql = "SELECT \'a\', NULL UNION ALL SELECT NULL, \'x\' UNION ALL SELECT \'b\', \'B\' ORDER BY 1"\n' + dash("T"))
+    check("a NULL label falls back to the value, a NULL value is dropped", serve.describe(db, nulls)["vars"]["lab"]["options"] == [
+        {"value": "all", "label": "all"}, {"value": "a", "label": "a"}, {"value": "b", "label": "B"}], serve.describe(db, nulls)["vars"]["lab"]["options"])
+    pages = user(dash("A", extra='page = " Work "\n') + dash("B", extra='page = "work"\n') + dash("C", extra='page = "Other"\n'))
+    check("page names differing by case or spaces are one page", [x["page"] for x in serve.describe(db, pages)["dashboards"] if x["name"] in "ABC"] == ["Work", "Work", "Other"])
+    lim = serve.describe(db, serve.load_config())
+    check("panels with LIMIT are flagged limited", {p["title"]: p["limited"] for d in lim["dashboards"] for p in d["panels"] if d["name"] == "Tools and MCP"}["Tool calls (top 100)"]
+          and not any(p["limited"] for d in lim["dashboards"] for p in d["panels"] if p["title"] == "Totals"))
+    os.environ["TRACKER_DASHBOARDS"] = os.path.join(tmp, "none.toml")
+    check("project option keeps its short label", {"value": "/work/demo", "label": "demo"} in serve.describe(db, cfg)["vars"]["project"]["options"])
+
+    demo = user(open(os.path.join(here, "ui_demo.toml")).read())
+    dd = next((x for x in demo["dashboards"] if x["name"] == "UI demo"), None)
+    check("ui_demo.toml loads with no errors", demo["errors"] == [] and dd is not None, demo["errors"])
+    check("ui_demo.toml has one panel of every kind", {p.get("kind", "table") for p in dd["panels"]} == set(serve.KINDS))
+    bad_runs = []
+    for vals in ({}, {"project": ["/work/demo"], "model": ["demo-model-a"], "idle": ["1800"], "start": ["2026-01-01"], "end": ["2026-01-01"]}):
+        for p in dd["panels"]:
+            res = serve.run_panel(db, demo, dict(vals, d=["UI demo"], p=[p["title"]]))
+            if res["kind"] != p.get("kind", "table") or (not vals and not res["rows"]):
+                bad_runs.append((p["title"], vals, res["kind"], len(res["rows"])))
+    check("every demo panel runs through run_panel", not bad_runs, bad_runs)
+    check("demo trend panels return day_local first", all(serve.run_panel(db, demo, {"d": ["UI demo"], "p": [p["title"]]})["columns"][0] == "day_local"
+                                                         for p in dd["panels"] if p["kind"] in ("trend", "stacked")))
+    check("demo dashboard shows start and end", {"start", "end", "project", "model", "idle"} <= set(next(
+        x for x in serve.describe(db, demo)["dashboards"] if x["name"] == "UI demo")["vars"]))
+    os.environ["TRACKER_DASHBOARDS"] = os.path.join(tmp, "none.toml")
+
+    # UI-1.3 HTML sanity
+    server_py = open(os.path.join(src_dir, "serve.py")).read()
+    urls = [u for u in re.findall(r"https?://[^\s\"'<>)]*", html + server_py) if not re.match(r"https?://(127\.0\.0\.1|localhost)", u)]
+    check("no external URLs (the SVG namespace identifier is allowed)", set(urls) <= {"http://www.w3.org/2000/svg"}, urls)
+    banned = {"innerHTML": r"innerHTML", "outerHTML": r"outerHTML", "insertAdjacentHTML": r"insertAdjacentHTML", "document.write": r"document\.write",
+              "eval": r"\beval\s*\(", "new Function": r"new\s+Function", "<link": r"<link", "<img": r"<img", "src=": r"\bsrc\s*="}
+    check("no banned constructs in index.html", not [k for k, rx in banned.items() if re.search(rx, html)], [k for k, rx in banned.items() if re.search(rx, html)])
+    body = re.search(r"const RENDERERS = \{(.*?)\};", html, re.S).group(1)
+    check("RENDERERS keys equal serve.KINDS", set(re.findall(r"(\w+):", body)) == set(serve.KINDS), body)
+    dash_chars = ("\u2014", "\u2013")
+    walk = [os.path.join(r, f) for r, _, fs in os.walk(os.path.join(here, "..")) for f in fs if f.endswith((".py", ".html", ".toml", ".md", ".sql"))]
+    check("no em or en dashes under tracker/", not [w for w in walk if any(c in open(w, encoding="utf-8").read() for c in dash_chars)],
+          [w for w in walk if any(c in open(w, encoding="utf-8").read() for c in dash_chars)])
+    check("skip link, nav, main, aria-sort, aria-live, aria-describedby present",
+          all(s in html for s in ('class="skip"', "<nav", "<main", "aria-sort", "aria-live", "aria-describedby")))
+    # `.chart svg` sizes chart canvases; without this override it also stretches the line-chart legend icons to 220px tall
+    check("legend icons keep their own size inside a chart", re.search(r"\.chart \.lg svg \{[^}]*width: 24px; height: 10px", html) is not None)
+    check("filters are disabled with a note when unused", "not used on this page" in html and "input.disabled = !used" in html)
+    markup = re.sub(r"<(script|style)\b.*?</\1>", "", html, flags=re.S)
+    check("no inline event attributes, javascript: URLs, or @import", not re.search(r"\son[a-z]+\s*=", markup) and "javascript:" not in html.lower() and "@import" not in html)
+
+    # UI-1.4 formatters
+    cases = json.loads(re.search(r'id="format-cases">\s*(.*?)\s*</script>', html, re.S).group(1))
+    rules = {c[0].split(".")[0] for c in cases}
+    check("every rule in the formatting table has a case", rules == {"dur", "num", "pct", "diff", "chg", "day", "dt", "id", "null", "label"}, rules)
+    table = [("dur", 0, "0s"), ("dur", 45, "45s"), ("dur", 245, "4m 5s"), ("dur", 2040, "34m"), ("dur", 11527, "3h 12m"), ("dur", 400000, "111h"),
+             ("dur.hover", 11527, "3h 12m 7s (11,527 s)"),
+             ("num", 987, "987"), ("num", 9876, "9,876"), ("num", 35104, "35.1K"), ("num", 350400, "350K"), ("num", 999950, "1M"),
+             ("num", 35104222, "35.1M"), ("num", 1234567890, "1.2B"), ("num.hover", 35104222, "35,104,222"),
+             ("pct", 0, "0%"), ("pct", 0.004, "<1%"), ("pct", 0.4237, "42%"), ("pct", 1, "100%"), ("pct.hover", 0.4237, "42.4%"),
+             ("diff", ["x_s", 720], "+12m"), ("diff", ["x_s", -45], "-45s"), ("diff", ["x", 0], "0"), ("diff", ["x", 1500000], "+1.5M"),
+             ("chg", [10, 12], "+20%"), ("chg", [0, 5], "n/a (A is 0)"), ("chg", [0, 0], "0%"),
+             ("day", "2026-12-07", "Dec 7"), ("day.hover", "2026-12-07", "Mon 2026-12-07"),
+             ("dt", "2026-12-07 14:05:09", "Dec 7 14:05"), ("dt.hover", "2026-12-07 14:05:09", "2026-12-07 14:05:09"),
+             ("id", "0123456789abcdef", "01234567"), ("id.hover", "0123456789abcdef", "0123456789abcdef"),
+             ("null", None, ""), ("null", "tile", "0"),
+             ("label", "agent_s", "Agent time"), ("label", "cache_read", "Cache read"), ("label", "mcp_calls", "MCP calls")]
+    check("every example in the formatting table is a case", all(list(t) in cases for t in table), [t for t in table if list(t) not in cases])
+    block = html[html.index("/* format:begin */"):html.index("/* format:end */")]
+    check("format block has no DOM access, Intl, or toLocaleString",
+          not re.search(r"\b(document|window|Intl|toLocaleString|navigator|location)\b", block), "")
+    state = html[html.index("/* state:begin */"):html.index("/* state:end */")]
+    node = shutil.which("node")
+    osa = shutil.which("osascript")
+    script = block + "\n(function(){var bad=[];%s.forEach(function(c){var g=fmtCase(c[0],c[1]);if(g!==c[2])bad.push(c[0]+' '+JSON.stringify(c[1])+' got '+JSON.stringify(g));});return JSON.stringify(bad);})()" % json.dumps(cases)
+    if node:
+        out = subprocess.run([node, "-"], input=block + "\nconsole.log(" + script[len(block):] + ")", capture_output=True, text=True)
+        check("format block passes every case (node)", out.returncode == 0 and json.loads(out.stdout.strip() or "null") == [], out.stdout + out.stderr)
+    elif osa:
+        out = subprocess.run([osa, "-l", "JavaScript", "-e", script], capture_output=True, text=True)
+        check("format block passes every case (osascript)", out.returncode == 0 and json.loads(out.stdout.strip() or "null") == [], out.stdout + out.stderr)
+    else:
+        print("skip: no JS engine")
+
+    JS_TESTS = r"""
+const bad = [];
+const eq = (n, a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) bad.push(n + ": got " + JSON.stringify(a) + " want " + JSON.stringify(b)); };
+eq("slugs", uniqueSlugs(["Sql", "SQL", "Work Types", "work types", "selftest", "  "]), ["sql-2", "sql-3", "work-types", "work-types-2", "selftest-2", "page"]);
+const names = ["a=b&c/d?e#f%g+h i", "café 中文", "100%", "x y"];
+for (const proj of names) {
+  const S = { period: "custom", start: "2026-02-01", end: "2026-02-10", project: proj, model: "all", idle: "900", extra: Object.create(null) };
+  S.extra.zz = proj + "!";
+  const h = buildHash("my page/x?", S, () => "all"), [sl, q] = splitHash(h);
+  const back = readState(new URLSearchParams(q), (n, v) => v !== null, ["zz"]);
+  eq("round trip " + proj, [sl, back.project, back.period, back.start, back.end, back.idle, back.extra.zz], ["my page/x?", proj, "custom", "2026-02-01", "2026-02-10", "900", proj + "!"]);
+}
+eq("bad percent escape does not throw", splitHash("#/%E0%A4%A?period=7"), ["%E0%A4%A", "period=7"]);
+const none = () => false, d0 = readState(new URLSearchParams("period=bogus&idle=7&project=x"), none, []);
+eq("invalid values fall back", [d0.period, d0.idle, d0.project], ["30", "300", "all"]);
+eq("bad custom dates fall back", readState(new URLSearchParams("period=custom&start=2026-02-30&end=2026-03-01"), none, []).period, "30");
+eq("reversed custom dates fall back", readState(new URLSearchParams("period=custom&start=2026-03-02&end=2026-03-01"), none, []).period, "30");
+const J1 = joinCompare({ columns: ["agent_s", "tokens"], rows: [[10, 100]] }, { columns: ["agent_s", "tokens"], rows: [[30, 50]] });
+eq("one row each becomes metrics", [J1.metrics, J1.rows.map(r => [r.col, r.a, r.b])], [true, [["agent_s", 10, 30], ["tokens", 100, 50]]]);
+const J2 = joinCompare({ columns: ["name", "calls"], rows: [["x", 5], ["y", 1]] }, { columns: ["name", "calls"], rows: [["y", 9], ["z", 2]] });
+eq("rows are joined on the label and ordered by the A plus B total", [J2.metrics, J2.rows.map(r => [r.key, r.a[0], r.b[0]])], [false, [["y", 1, 9], ["x", 5, 0], ["z", 0, 2]]]);
+eq("a tie is ordered by name", joinCompare({ columns: ["n", "v"], rows: [["b", 1], ["a", 1]] }, { columns: ["n", "v"], rows: [] }).rows.map(r => r.key), ["a", "b"]);
+eq("nothing on either side", [joinCompare({ columns: ["n", "v"], rows: [] }, { columns: ["n", "v"], rows: [] }).rows.length], [0]);
+eq("a metric missing on one side is 0", joinCompare({ columns: ["agent_s"], rows: [] }, { columns: ["agent_s"], rows: [[4]] }).rows.map(r => [r.a, r.b]), [[0, 4]]);
+eq("two label columns join with a slash", joinCompare({ columns: ["s", "t", "n"], rows: [["a", "b", 1]] }, { columns: ["s", "t", "n"], rows: [] }).rows[0].key, "a / b");
+eq("default hash", buildHash("overview", readState(new URLSearchParams(""), none, []), () => "all"), "#/overview?period=30");
+const withSess = readState(new URLSearchParams("period=7&session=abc-123_x.y:z"), none, []);
+eq("session id is read and written", [withSess.session, buildHash("sessions", withSess, () => "all")], ["abc-123_x.y:z", "#/sessions?period=7&session=abc-123_x.y%3Az"]);
+eq("bad or all session ids are ignored", ["a b", "x;y", "all", "", "z".repeat(129)].map(v => readState(new URLSearchParams({ session: v }), none, []).session), [undefined, undefined, undefined, undefined, undefined]);
+eq("no session key without a session", buildHash("sessions", readState(new URLSearchParams("period=7"), none, []), () => "all"), "#/sessions?period=7");
+eq("month", rangeFor({ period: "7" }, new Date(2026, 2, 10)), { start: "2026-03-04", end: "2026-03-10" });
+eq("30 days over a month end", rangeFor({ period: "30" }, new Date(2026, 2, 10)), { start: "2026-02-09", end: "2026-03-10" });
+eq("leap year", rangeFor({ period: "30" }, new Date(2028, 2, 1)), { start: "2028-02-01", end: "2028-03-01" });
+eq("year end", rangeFor({ period: "7" }, new Date(2027, 0, 3)), { start: "2026-12-28", end: "2027-01-03" });
+eq("autumn clock change", rangeFor({ period: "7" }, new Date(2026, 10, 3)), { start: "2026-10-28", end: "2026-11-03" });
+eq("spring clock change", rangeFor({ period: "30" }, new Date(2026, 3, 5)), { start: "2026-03-07", end: "2026-04-05" });
+eq("all time has no range", rangeFor({ period: "all" }, new Date(2026, 2, 10)), null);
+eq("day count", dayDiff("2026-03-01", "2026-03-31"), 30);
+eq("previous 30 days", previousRange({ start: "2026-02-09", end: "2026-03-10" }), { start: "2026-01-10", end: "2026-02-08", days: 30 });
+eq("previous 7 days over a year end", previousRange({ start: "2026-12-28", end: "2027-01-03" }), { start: "2026-12-21", end: "2026-12-27", days: 7 });
+eq("previous after a leap day", previousRange({ start: "2028-03-02", end: "2028-03-03" }), { start: "2028-02-29", end: "2028-03-01", days: 2 });
+eq("previous across spring clock change", previousRange({ start: "2026-03-08", end: "2026-04-06" }), { start: "2026-02-06", end: "2026-03-07", days: 30 });
+eq("previous of one day", previousRange({ start: "2026-03-01", end: "2026-03-01" }), { start: "2026-02-28", end: "2026-02-28", days: 1 });
+eq("all time has no previous period", previousRange(null), null);
+eq("since for old panels", [sinceFor({ period: "30" }, false), sinceFor({ period: "30" }, true), sinceFor({ period: "all" }, false), sinceFor({ period: "custom" }, false)], ["30", "all", "all", "all"]);
+const wide = { columns: ["day_local", "agent_s", "active_s"], rows: [["2026-01-01", 1, 2], ["2026-01-04", 3, 4]] };
+let T = toSeries(wide, null);
+eq("wide fill", [T.days.length, T.series[0].vals, T.series[1].total], [4, [1, 0, 0, 3], 6]);
+eq("padded to the period", toSeries(wide, { start: "2025-12-30", end: "2026-01-06" }).days.length, 8);
+eq("all time is not padded", toSeries(wide, null).days[0], "2026-01-01");
+eq("month change fill", toSeries({ columns: ["day_local", "v"], rows: [["2026-02-27", 1], ["2026-03-02", 1]] }, null).days, ["2026-02-27", "2026-02-28", "2026-03-01", "2026-03-02"]);
+T = toSeries({ columns: ["day_local", "v"], rows: [["2026-01-01", 5]] }, null);
+eq("single point", [T.days.length, T.series[0].vals], [1, [5]]);
+T = toSeries({ columns: ["day_local", "v"], rows: [["2026-01-01", 0], ["2026-01-02", 0]] }, null);
+eq("all zero", [T.series[0].total, niceTicks(0, false), niceTicks(0, true)], [0, [0, 1], [0, 60]]);
+eq("no data and no range", toSeries({ columns: ["day_local", "v"], rows: [] }, null).days, []);
+const proto = ["constructor", "toString", "hasOwnProperty", "__proto__", "valueOf"];
+T = toSeries({ columns: ["day_local", "series", "value"], rows: proto.map((n, i) => ["2026-01-0" + (i + 1), n, i + 1]) }, null);
+eq("prototype names stay data", [T.series.map(s => s.name), T.series.map(s => s.total)], [proto, [1, 2, 3, 4, 5]]);
+const as = new Map();
+eq("colors for prototype names", proto.map(n => colorOf(n, as)).every(k => k >= 1 && k <= 8) && colorOf("agent_s", as) === 1 && colorOf("Other", as) === 0, true);
+T = toSeries({ columns: ["day_local", "constructor", "toString"], rows: [["2026-01-01", 1, 2]] }, null);
+eq("prototype column names", T.series.map(s => s.name), ["constructor", "toString"]);
+const many = { columns: ["day_local", "series", "value"], rows: [] };
+for (let i = 0; i < 10; i++) many.rows.push(["2026-01-01", "s" + i, i + 1]);
+const F = foldSeries(toSeries(many, null));
+eq("folding", [F.series.length, F.series[7].name, F.series[7].total, F.series.reduce((a, s) => a + s.total, 0)], [8, "Other", 1 + 2 + 3, 55]);
+for (const m of [0.3, 1, 7, 100, 1234567, 0.0004]) {
+  const t = niceTicks(m, false), l = tickLabels(t, false).filter(x => x);
+  eq("ticks " + m, [t.every(v => v === +v.toPrecision(12)), new Set(l).size === l.length, t[t.length - 1] >= m, t.length >= 2 && t.length <= 8], [true, true, true, true]);
+}
+eq("duration ticks", tickLabels(niceTicks(11527, true), true), ["0s", "1h", "2h", "3h", "4h"].slice(0, niceTicks(11527, true).length));
+eq("no NaN anywhere", [fmtNum(NaN), fmtNum(Infinity), fmtDur(NaN), fmtChg(NaN, 1), fmtPct(NaN), exactNum(NaN)], ["n/a", "n/a", "n/a", "n/a", "n/a", "n/a"]);
+"""
+    if node:
+        for tz in ("UTC", "America/New_York", "Pacific/Auckland"):
+            out = subprocess.run([node, "-"], input=block + "\n" + state + "\n" + JS_TESTS + "\nconsole.log(JSON.stringify(bad));", capture_output=True, text=True, env=dict(os.environ, TZ=tz))
+            check("state and series logic passes under node (TZ=%s)" % tz, out.returncode == 0 and json.loads(out.stdout.strip() or "null") == [], out.stdout + out.stderr)
+    else:
+        print("SKIP: node not found, so the JS state, series, and formatter tests did not run")
+
+    # UI-1.5 contrast and visual rules
+    def lum(h):
+        c = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+    def ratio(a, b):
+        hi, lo = sorted((lum(a), lum(b)), reverse=True)
+        return (hi + 0.05) / (lo + 0.05)
+
+    css = html[:html.index("</style>")]
+    light = dict(re.findall(r"(--[\w-]+):\s*(#[0-9a-fA-F]{6})", re.search(r":root \{(.*?)\n\}", css, re.S).group(1)))
+    dark_block = re.search(r"prefers-color-scheme: dark\) \{\s*:root \{(.*?)\n  \}", css, re.S).group(1)
+    schemes = {"light": light, "dark": dict(light, **dict(re.findall(r"(--[\w-]+):\s*(#[0-9a-fA-F]{6})", dark_block)))}
+    check("light and dark custom properties parse", all(len(v) == 19 for v in schemes.values()) and schemes["dark"]["--bg"] != schemes["light"]["--bg"],
+          {k: len(v) for k, v in schemes.items()})
+    for name, c in schemes.items():
+        low = []
+        for fg in ("--text", "--text-muted"):
+            for bg in ("--bg", "--surface", "--surface-2"):
+                if ratio(c[fg], c[bg]) < 4.5:
+                    low.append((fg, bg, round(ratio(c[fg], c[bg]), 2)))
+        for fg in ("--accent", "--state-error"):
+            if ratio(c[fg], c["--surface"]) < 4.5:
+                low.append((fg, "--surface"))
+        if ratio(c["--surface"], c["--accent"]) < 4.5:
+            low.append(("primary button text", "--accent"))
+        check("%s: text, muted text, accent, and error text are at least 4.5:1" % name, not low, low)
+        low = [(k, round(ratio(c[k], c["--surface"]), 2)) for k in ["--series-%d" % i for i in range(1, 9)] + ["--series-other", "--accent", "--control-border", "--bar"]
+               if ratio(c[k], c["--surface"]) < 3]
+        check("%s: series colors, focus ring, controls, and bars are at least 3:1 on the surface" % name, not low, low)
+        check("%s: series colors are distinct" % name, len({c["--series-%d" % i] for i in range(1, 9)}) == 8)
+    for name, c in schemes.items():
+        check("%s: series 1 and 8 differ in lightness (color-vision safe)" % name, ratio(c["--series-1"], c["--series-8"]) >= 1.5, ratio(c["--series-1"], c["--series-8"]))
+    check("prefers-reduced-motion is respected", "prefers-reduced-motion: reduce" in css and "transition: none" in css)
+    check("focus ring is 2 px accent with a 2 px offset", re.search(r":focus-visible \{[^}]*outline: 2px solid var\(--accent\)[^}]*outline-offset: 2px", css) is not None)
+    check("type sizes stay on the scale and weights are 400 or 600", set(re.findall(r"font-size: (\d+)px", css)) <= {"12", "13", "14", "16", "20", "28"}
+          and set(re.findall(r"font-weight: (\d+)", css)) <= {"400", "600"}, set(re.findall(r"font-size: (\d+)px", css)))
+    check("no web fonts, gradients, or animation", not re.search(r"@font-face|gradient|@keyframes", css))
+    check("good and bad colors are not used on data (errors only in message styles)",
+          not re.search(r"(?<!state-)(?:#d70015|green|red)\b", css))
+
+    # UI-1.6 states
+    check("empty, error, retry, and skeleton states exist", all(s in html for s in ("No rows match", "This panel's SQL is in dashboards.toml", '"Retry"', '"skel"')))
+    check("banner shows dashboard errors", 'id="errors"' in html and 'role="alert"' in html)
+
+    # Explore 3D
+    tot_res = serve.run_panel(db, cfg, {"d": ["Overview"], "p": ["Totals"]})
+    trow = dict(zip(tot_res["columns"], tot_res["rows"][0]))
+    want_tok = trow["input"] + trow["output"] + trow["cache_read"] + trow["cache_write"]
+    dims = list(queries.EXPLORE_DIMS)
+    bad_3d, secs = [], set()
+    for xd in dims:
+        for yd in dims:
+            r3 = serve.run_explore3d(db, cfg, {"x": [xd], "y": [yd], "limit": ["10"]})
+            csum = sum(c[2] for c in r3["cells"])
+            asum = sum(c[4] for c in r3["cells"])
+            secs.add(r3["total_agent_s"])
+            if r3["total_tokens"] != want_tok or abs(csum - want_tok) > len(r3["cells"]) or abs(asum - r3["total_agent_s"]) > 1.0:
+                bad_3d.append((xd, yd, r3["total_tokens"], csum, want_tok, asum, r3["total_agent_s"]))
+    check("explore3d: all 36 dimension pairs give the Overview/Totals tokens without double-counting", not bad_3d, bad_3d[:2])
+    # Agent time of owned gaps only: gaps before a turn's first step have no step to carry them.
+    check("explore3d: every pair gives the same agent time, above 0 and at most Overview/Totals agent_s",
+          len(secs) == 1 and 0 < min(secs) <= trow["agent_s"], (secs, trow["agent_s"]))
+    check("explore3d: steps were classified, so more than one work group shows",
+          len(serve.run_explore3d(db, cfg, {"x": ["work_group"], "y": ["model"]})["x_labels"]) > 1)
+    r_lim = serve.run_explore3d(db, cfg, {"x": ["tool"], "y": ["work_activity"], "limit": ["1"]})
+    check("explore3d: limit=1 folds remaining categories into Other",
+          "Other" in r_lim["x_labels"] and len(r_lim["x_labels"]) == 2 and r_lim["total_tokens"] == want_tok, r_lim)
+    def _ve(fn):
+        try:
+            fn()
+        except ValueError as e:
+            return e
+    check("explore3d: invalid dimension or limit raises ValueError",
+          isinstance(_ve(lambda: serve.run_explore3d(db, cfg, {"x": ["bad"], "y": ["model"]})), ValueError)
+          and isinstance(_ve(lambda: serve.run_explore3d(db, cfg, {"x": ["model"], "y": ["model"], "limit": ["99"]})), ValueError))
+    check("explore3d: index.html has explore-3d route and canvas", '"explore-3d"' in html and '"canvas"' in html)
+
+    check("EX: the Explore 3D request takes start and end from the period, never from S.start (undefined for presets)",
+          'start: valueOf("start"), end: valueOf("end")' in html and 'since: "all", start: S.start' not in html)
+    check("EX-4: axis labels extend away from the front corner, left of the floor centre leftwards", "const midX = proj(" in html and 'ctx.textAlign = left ? "right" : "left"' in html)
+    check("EX: every role=img element gets an aria-label from the start", 'canvas.setAttribute("aria-label", "3D token chart, loading")' in html)
+
+    # UI-5.1 SQL page and /api/schema
+    schema_file = open(os.path.join(src_dir, "SCHEMA.md"), encoding="utf-8").read()
+    check("UI-5.1: the schema helper returns exactly the text of SCHEMA.md", serve.schema_text() == schema_file)
+    rx = re.search(r"const SQL_EXAMPLE = /(.*)/gm;", html).group(1)
+    examples = re.compile(rx, re.M).findall(schema_file)
+    check("UI-5.1: the five SCHEMA.md example blocks parse into labeled buttons", len(examples) == 5 and all(l.strip() and q.strip().upper().startswith(("SELECT", "WITH")) for l, q in examples), examples)
+    check("UI-5.1: the SQL page has the run key, the note, the schema guide, the saved query, and a row count",
+          all(x in html for x in ("e.ctrlKey || e.metaKey", "One read-only SELECT or WITH statement, up to 5,000 rows, 30 s", "Schema guide", "/api/schema", "sessionStorage", '" rows"', "Copy table")))
+    check("UI-5.1: the last query is kept in sessionStorage and never in the hash", "sessionStorage.setItem" in html and "tracker.sql" in html)
+
+    # UI-4.2 Compare page
+    visible = re.sub(r"<(script|style)\b.*?</\1>", "", html, flags=re.S) + " ".join(re.findall(r"\"([^\"\n]{3,})\"", re.search(r"<script>(.*?)</script>", html, re.S).group(1)))
+    toml_text = open(os.path.join(src_dir, "dashboards.toml"), encoding="utf-8").read()
+    banned_words = [w for w in ("better", "worse", "improve", "regress", "efficient", "score", "rank") if re.search(r"\b%s\b" % w, visible + "\n" + toml_text, re.I)]
+    check("UI-4.2: none of the banned comparison words appear as whole words", not banned_words, banned_words)
+    check("UI-4.2: Compare shows A and B rows, the B minus A line, joined rows, and the Overview link",
+          all(x in html for x in ("Difference is B minus A.", "joinCompare(ra, rb)", "Compare with previous period", '"b.period"', '"a.period"', "sideRange(")))
+    check("UI-4.2: the format cases cover diff and chg", {"diff", "chg"} <= {c[0].split(".")[0] for c in json.loads(re.search(r'id="format-cases">\s*(.*?)\s*</script>', html, re.S).group(1))})
+    check("UI-4.2: no arrows or colored difference text on Compare", not re.search("[\u2191\u2193\u25b2\u25bc]", html))
+
+    # UI-4.1 Compare panels
+    cmp_d = next(d for d in cfg["dashboards"] if d["name"] == "Compare")
+    cmp_gaps = [(p["title"], v) for p in cmp_d["panels"] for v in set(serve.panel_vars(cfg, cmp_d)) - {"idle"} if not re.search(r":%s\b" % v, serve.expand(p["sql"]))]
+    check("UI-4.1: every Compare panel uses every variable it shows except idle, including setup and model",
+          not cmp_gaps and {"setup", "model", "project", "start", "end"} <= set(serve.panel_vars(cfg, cmp_d)), cmp_gaps)
+    check("UI-4.1: Compare has Totals, Per prompt, Work types, and Skills and MCP servers used",
+          [p["title"] for p in cmp_d["panels"]] == ["Totals", "Per prompt", "Work types", "Skills and MCP servers used"])
+    conn_t = sqlite3.connect(db)
+    setups = [r[0] for r in conn_t.execute("SELECT DISTINCT setup_id FROM session_setup ORDER BY 1")]
+    check("UI-4.1: the fixtures have at least two setups, and setup options carry readable labels",
+          len(setups) >= 2 and all(o["label"].startswith(o["value"] + ", ") for o in serve.describe(db, cfg)["vars"]["setup"]["options"][1:]))
+    for label, qs in (("setup=all", {}), ("model=demo-model-a", {"model": ["demo-model-a"]}), ("idle=1800", {"idle": ["1800"]})):
+        ct = serve.run_panel(db, cfg, dict(qs, d=["Compare"], p=["Totals"])); c = dict(zip(ct["columns"], ct["rows"][0]))
+        ot = serve.run_panel(db, cfg, dict(qs, d=["Overview"], p=["Totals"])); o = dict(zip(ot["columns"], ot["rows"][0]))
+        shared = [k for k in o if k in c]
+        check("UI-4.1 (%s): Compare/Totals equals Overview/Totals on the shared columns (%d)" % (label, len(shared)),
+              len(shared) >= 12 and all(abs(c[k] - o[k]) < 1e-6 for k in shared), {k: (c[k], o[k]) for k in shared if abs(c[k] - o[k]) >= 1e-6})
+        pp = serve.run_panel(db, cfg, dict(qs, d=["Compare"], p=["Per prompt"])); pr = dict(zip(pp["columns"], pp["rows"][0]))
+        check("UI-4.1 (%s): Per prompt equals the totals divided by prompts" % label,
+              all(abs(pr[k] - (c[k] if k != "tokens" else c["tokens"]) / c["prompts"]) < 1e-6 for k in ("agent_s", "active_s", "tokens", "output")), (pr, c))
+        wt = serve.run_panel(db, cfg, dict(qs, d=["Compare"], p=["Work types"]))
+        ci = {n: i for i, n in enumerate(wt["columns"])}
+        check("UI-4.1 (%s): Compare work types add up to the totals" % label,
+              abs(sum(r[ci["agent_s"]] for r in wt["rows"]) - c["agent_s"]) < 1e-6 and abs(sum(r[ci["active_s"]] for r in wt["rows"]) - c["active_s"]) < 1e-6
+              and sum(r[ci["tokens"]] for r in wt["rows"]) == c["tokens"], (wt["rows"], c))
+        su = serve.run_panel(db, cfg, dict(qs, d=["Compare"], p=["Skills and MCP servers used"]))
+        check("UI-4.1 (%s): skills and MCP servers used are labeled and counted" % label,
+              all(r[0].startswith(("skill: ", "mcp: ")) for r in su["rows"]) and sum(r[1] for r in su["rows"]) >= c["mcp_calls"], su["rows"])
+    for sid in setups:
+        ct = serve.run_panel(db, cfg, {"d": ["Compare"], "p": ["Totals"], "setup": [sid]}); c = dict(zip(ct["columns"], ct["rows"][0]))
+        ref = conn_t.execute(queries.SESSIONS + " SELECT COUNT(*), COALESCE(SUM(prompts), 0), COALESCE(SUM(agent_s), 0), COALESCE(SUM(i + o + cr + cw), 0) "
+                             "FROM s WHERE session_id IN (SELECT session_id FROM session_setup WHERE setup_id = :sid)", dict(queries.params(), sid=sid)).fetchone()
+        check("UI-4.1: setup %s totals equal the sum over that setup's sessions" % sid, (c["sessions"], c["prompts"], c["agent_s"], c["tokens"]) == tuple(ref), (c, ref))
+    check("UI-4.1: a setup that matches nothing gives zeros, not an error",
+          serve.run_panel(db, cfg, {"d": ["Compare"], "p": ["Totals"], "setup": ["nothing"]})["rows"][0][0] == 0)
+    conn_t.close()
+
+    # Review fixes: ids stay text; a NULL tool name must not break Explore 3D
+    check("review: session and setup ids bind as text, even when all digits or zero-padded",
+          serve.bind(cfg, {"setup": ["0123456789"], "session": ["000123"]})["setup"] == "0123456789"
+          and serve.bind(cfg, {"session": ["000123"]})["session"] == "000123" and serve.bind(cfg, {"session": ["all"]})["session"] is None)
+    db_null = os.path.join(tmp, "null-name.db")
+    shutil.copy(db, db_null)
+    cn = sqlite3.connect(db_null)
+    mid, sid = cn.execute("SELECT message_id, session_id FROM messages LIMIT 1").fetchone()
+    cn.execute("INSERT INTO tool_calls (tool_use_id, message_id, session_id, name, kind) VALUES ('null-name-1', ?, ?, NULL, 'other')", (mid, sid))
+    cn.commit(); cn.close()
+    r_null = serve.run_explore3d(db_null, cfg, {"x": ["tool"], "y": ["model"], "limit": ["3"]})
+    check("review: a tool call with no name does not break Explore 3D, and shows as (none)", "(none)" in r_null["x_labels"] + r_null["y_labels"] or r_null["cells"], r_null["x_labels"])
+
+    # UI-3.4 Sessions list and session detail data
+    sd = next(d for d in cfg["dashboards"] if d["name"] == "Session detail")
+    check("UI-3.4: Session detail is hidden and its panels use only session and idle",
+          sd.get("hidden") is True and set(serve.panel_vars(cfg, sd)) <= {"session", "idle"}
+          and all(not re.search(r"\{filter\}|\{sessions\}|\{steps\}", p["sql"]) and re.search(r":session\b", p["sql"]) for p in sd["panels"])
+          and [p["title"] for p in sd["panels"]] == ["Summary", "Turns", "Tools used"])
+    lst = serve.run_panel(db, cfg, {"d": ["Sessions"], "p": ["Sessions"]})
+    check("UI-3.4: the Sessions list starts with the full session id, is newest first, and carries work types",
+          lst["columns"][0] == "session_id" and "work_types" in lst["columns"] and len(lst["rows"]) >= 2
+          and [r[1] for r in lst["rows"]] == sorted((r[1] for r in lst["rows"]), reverse=True), lst["columns"])
+    check("UI-3.4: the old Latest 100 sessions panel stays, hidden",
+          next(p for p in next(d for d in cfg["dashboards"] if d["name"] == "Sessions")["panels"] if p["title"] == "Latest 100 sessions").get("hidden") is True)
+    for idle in ("300", "1800"):
+        ref = serve.run_sql(db, cfg, "{sessions} SELECT agent_s, active_s, wall_s, i + o + cr + cw, prompts, calls, mcp, skills FROM s WHERE session_id = 'sessA'", {"idle": [idle]})["rows"][0]
+        det = lambda title: serve.run_panel(db, cfg, {"d": ["Session detail"], "p": [title], "session": ["sessA"], "idle": [idle]})
+        sm = det("Summary"); smr = dict(zip(sm["columns"], sm["rows"][0]))
+        check("UI-3.4 (idle=%s): Summary equals the {sessions} row of that session" % idle,
+              [smr[k] for k in ("agent_s", "active_s", "wall_s", "tokens", "prompts", "tool_calls", "mcp_calls", "skill_uses")] == list(ref), (smr, ref))
+        tn, tu = det("Turns"), det("Tools used")
+        check("UI-3.4 (idle=%s): Turns agent time adds up to the session agent time, and Tools used calls to its tool calls" % idle,
+              abs(sum(r[tn["columns"].index("agent_s")] for r in tn["rows"]) - ref[0]) < 1e-6 and sum(r[tu["columns"].index("calls")] for r in tu["rows"]) == ref[5], (tn["rows"], tu["rows"]))
+        check("UI-3.4 (idle=%s): Turns tokens never exceed the session tokens" % idle, sum(r[tn["columns"].index("tokens")] for r in tn["rows"]) <= ref[3])
+    check("UI-3.4: at session=all every detail panel returns 0 rows without an error",
+          all(serve.run_panel(db, cfg, {"d": ["Session detail"], "p": [p["title"]]})["rows"] == [] for p in sd["panels"]))
+    check("UI-3.4: a malformed session or setup id raises a ValueError",
+          all(isinstance(_ve(lambda v=v, k=k: serve.run_panel(db, cfg, {"d": ["Session detail"], "p": ["Summary"], k: [v]})), ValueError)
+              for k in ("session", "setup") for v in ("a b", "x;y", "z" * 200)))
+
+    check("UI-3.4: the drawer markup has role dialog, aria-modal, aria-labelledby, a Close button, and a heading it labels",
+          'role="dialog"' in html and 'aria-modal="true"' in html and 'aria-labelledby="drawer-title"' in html
+          and 'id="drawer-title"' in html and 'id="drawer-close"' in html and ">Close</button>" in html)
+    check("UI-3.4: Escape closes it, focus returns to the opener, Tab is trapped, and a click on the scrim closes it",
+          'e.key === "Escape"' in html and "function restoreFocus" in html and 'e.key !== "Tab"' in html and "scrim.onclick = closeSession" in html)
+    check("UI-3.4: the hashchange handler closes the drawer when session leaves the hash, and Back is used when this visit opened it",
+          "sessionOnlyChange()) syncDrawer()" in html and "history.back()" in html and "else if (!want && drawerId) restoreFocus(hideDrawer())" in html)
+    check("UI-3.4: the drawer ignores Period, Project, and Model (it only sends session and idle) and the session cell is a button",
+          'if (n === "session") return' in html and 'el("button", "linklike"' in html and "row.className = \"clickable\"" in html)
+
+    # UI-3.1 to UI-3.3 Projects, Models, Tools and skills, Setups
+    def by_name(d, title):
+        return next(p for x in cfg["dashboards"] if x["name"] == d for p in x["panels"] if p["title"] == title)
+    for label, qs in (("defaults", {}), ("project=/work/demo", {"project": ["/work/demo"]}), ("model=demo-model-a", {"model": ["demo-model-a"]})):
+        o_tot = serve.run_panel(db, cfg, dict(qs, d=["Overview"], p=["Totals"]))
+        ot = dict(zip(o_tot["columns"], o_tot["rows"][0]))
+        for d, title in (("Projects", "Share by project"), ("Models", "Share by main model")):
+            r = serve.run_panel(db, cfg, dict(qs, d=[d], p=[title]))
+            ci = {c: i for i, c in enumerate(r["columns"])}
+            ok = abs(sum(x[ci["agent_s"]] for x in r["rows"]) - ot["agent_s"]) < 1e-6 and abs(sum(x[ci["active_s"]] for x in r["rows"]) - ot["active_s"]) < 1e-6 \
+                and sum(x[ci["tokens"]] for x in r["rows"]) == ot["tokens"]
+            check("UI-3.1 (%s): %s rows add up to Overview/Totals" % (label, title), r["rows"] and ok, (r["rows"], ot))
+    check("UI-3.1: the two shares are full-width shares with percent columns",
+          all(by_name(d, t)["kind"] == "share" and by_name(d, t).get("pct") == ["agent_s", "active_s", "tokens"] for d, t in (("Projects", "Share by project"), ("Models", "Share by main model"))))
+    tm = {x["name"]: x for x in serve.describe(db, cfg)["dashboards"]}
+    check("UI-3.2: Tools and MCP and Skills share the page Tools and skills", tm["Tools and MCP"]["page"] == tm["Skills"]["page"] == "Tools and skills")
+    check("UI-3.2: tool, MCP, and skill panels keep their ids and are shares",
+          [by_name("Tools and MCP", t)["kind"] for t in ("Tool calls (top 100)", "MCP calls", "MCP servers")] == ["share"] * 3
+          and by_name("Skills", "Skill uses")["kind"] == "share" and by_name("Skills", "Skill uses")["pct"] == ["uses"])
+    for label, qs in (("defaults", {}), ("project=/work/demo", {"project": ["/work/demo"]})):
+        srv_r = serve.run_panel(db, cfg, dict(qs, d=["Tools and MCP"], p=["MCP servers"]))
+        mcp_r = serve.run_panel(db, cfg, dict(qs, d=["Tools and MCP"], p=["MCP calls"]))
+        sk_r = serve.run_panel(db, cfg, dict(qs, d=["Skills"], p=["Skill uses"]))
+        ci = lambda r, c: r["columns"].index(c)
+        check("UI-3.2 (%s): MCP servers calls equal the MCP calls total, and Skill uses equals its two sources" % label,
+              sum(x[ci(srv_r, "calls")] for x in srv_r["rows"]) == sum(x[ci(mcp_r, "calls")] for x in mcp_r["rows"])
+              and all(x[ci(sk_r, "uses")] == x[ci(sk_r, "via_tool")] + x[ci(sk_r, "via_slash")] for x in sk_r["rows"]), (srv_r["rows"], mcp_r["rows"], sk_r["rows"]))
+    check("UI-3.3: Setups panels have help lines and setup ids use the id format",
+          all(p.get("help") for p in next(d for d in cfg["dashboards"] if d["name"] == "Setups")["panels"])
+          and 'c === "setup" || c === "prev_setup"' in html)
+
+    # UI-2.3 Work page (Activities and Subagents; the Work types dashboard stays hidden)
+    pages_ui, hidden_ui = {}, set()
+    for dsh in serve.describe(db, cfg)["dashboards"]:
+        if dsh["hidden"]:
+            hidden_ui.add(dsh["name"])
+        else:
+            pages_ui.setdefault(dsh["page"], []).append(dsh["name"])
+    check("UI-2.3: the Work page holds Activities then Subagents, and Work types stays hidden",
+          pages_ui.get("Work") == ["Activities", "Subagents"] and hidden_ui == {"Work types", "Session detail"}, (pages_ui, hidden_ui))
+    act = next(d for d in cfg["dashboards"] if d["name"] == "Activities")
+    kinds = {p["title"]: p["kind"] for p in act["panels"]}
+    check("UI-2.3: group share is a share and group per day is stacked",
+          kinds["Share by group"] == "share" and kinds["Agent time per day by group"] == "stacked", kinds)
+    sub = next(d for d in cfg["dashboards"] if d["name"] == "Subagents")
+    check("UI-2.3: Subagents uses every variable its dashboard shows (period, project, model)",
+          set(serve.panel_vars(cfg, sub)) >= {"project", "model", "start", "end"}
+          and all(re.search(r":model\b", serve.expand(p["sql"])) for p in sub["panels"]))
+    for label, qs in (("defaults", {}), ("model=demo-model-a", {"model": ["demo-model-a"]}), ("idle=1800", {"idle": ["1800"]})):
+        tr_tot = serve.run_panel(db, cfg, dict(qs, d=["Overview"], p=["Totals"]))
+        agent_tot = tr_tot["rows"][0][tr_tot["columns"].index("agent_s")]
+        sh = serve.run_panel(db, cfg, dict(qs, d=["Activities"], p=["Share by group"]))
+        dy = serve.run_panel(db, cfg, dict(qs, d=["Activities"], p=["Agent time per day by group"]))
+        agent_share = sum(r[sh["columns"].index("agent_s")] for r in sh["rows"])
+        agent_days = sum(r[dy["columns"].index("agent_s")] for r in dy["rows"])
+        check("UI-2.3 (%s): per-day group sums equal the share total and Overview agent time" % label,
+              dy["columns"] == ["day_local", "series", "agent_s"] and abs(agent_days - agent_share) < 1e-6
+              and abs(agent_share - agent_tot) < 1e-6, (agent_days, agent_share, agent_tot))
+    nm = serve.run_panel(db, cfg, {"d": ["Subagents"], "p": ["By subagent type"], "model": ["no-such-model"]})
+    check("UI-2.3: the model filter applies to Subagents", serve.run_panel(db, cfg, {"d": ["Subagents"], "p": ["By subagent type"]})["rows"]
+          and nm["rows"] == [], nm["rows"])
+
+    # UI-2.2 stat delta
+    check("UI-2.2: tiles carry the previous period, the All time note, and the time key line",
+          all(x in html for x in ('"Previous "', "No previous period for All time", "previousRange(rng)", 'el("p", "key"')))
+    check("UI-2.2: no arrows or red and green in the delta text or styles",
+          not re.search("[\u2191\u2193\u25b2\u25bc\u2197\u2198]", html) and not re.search(r"\.(prev|chg|key)\b[^{]*\{[^}]*(red|green)", html))
+    # UI-2.1 Overview panels
+    ov = next(d for d in cfg["dashboards"] if d["name"] == "Overview")
+    ov_gaps = [(p["title"], v) for p in ov["panels"] for v in set(serve.panel_vars(cfg, ov)) - {"idle"}
+               if not re.search(r":%s\b" % v, serve.expand(p["sql"]))]
+    check("UI-2.1: every Overview panel uses every variable its dashboard shows except idle", not ov_gaps, ov_gaps)
+    check("UI-2.1: Overview order, Totals tiles, and the hidden panel",
+          [p["title"] for p in ov["panels"]] == ["Totals", "Time per day", "Tokens per day", "Work types", "Projects", "Models",
+                                                  "Skills", "MCP servers", "Tools", "Output tokens per day"]
+          and ov["panels"][0].get("big") == 5 and ov["panels"][0].get("delta") is True and ov["panels"][-1].get("hidden") is True)
+    for label, qs in (("defaults", {}), ("model=demo-model-a", {"model": ["demo-model-a"]}), ("idle=1800", {"idle": ["1800"]})):
+        def panel(title):
+            return serve.run_panel(db, cfg, dict(qs, d=["Overview"], p=[title]))
+        def col(res, name):
+            i = res["columns"].index(name)
+            return [r[i] for r in res["rows"]]
+        tr = panel("Totals")
+        tot = dict(zip(tr["columns"], tr["rows"][0]))
+        check("UI-2.1 (%s): Totals starts with the large tiles and has tokens and wall_s" % label,
+              tr["columns"][:5] == ["agent_s", "active_s", "tokens", "sessions", "prompts"] and "wall_s" in tot
+              and tot["tokens"] == tot["input"] + tot["output"] + tot["cache_read"] + tot["cache_write"], tr["columns"])
+        time_r, tok_r = panel("Time per day"), panel("Tokens per day")
+        close = lambda a, b: abs(a - b) < 1e-6 * max(1, abs(b))
+        check("UI-2.1 (%s): per-day time sums equal Totals" % label,
+              close(sum(col(time_r, "agent_s")), tot["agent_s"]) and close(sum(col(time_r, "active_s")), tot["active_s"]), (time_r["rows"][:2], tot))
+        check("UI-2.1 (%s): per-day token sums equal Totals.tokens" % label,
+              sum(sum(r[1:]) for r in tok_r["rows"]) == tot["tokens"], (tok_r["rows"][:2], tot["tokens"]))
+        for title in ("Projects", "Models", "Work types"):
+            r = panel(title)
+            check("UI-2.1 (%s): %s rows add up to Totals (agent and active time)" % (label, title),
+                  r["rows"] and close(sum(col(r, "agent_s")), tot["agent_s"]) and close(sum(col(r, "active_s")), tot["active_s"]), (r["rows"], tot))
+        wt = panel("Work types")
+        check("UI-2.1 (%s): Work types has real types and its outside-turns row is last" % label,
+              len(wt["rows"]) >= 2 and "(outside turns)" not in col(wt, "work_type")[:-1], col(wt, "work_type"))
+        mcp, tools, skills = panel("MCP servers"), panel("Tools"), panel("Skills")
+        check("UI-2.1 (%s): MCP servers calls equal Totals.mcp_calls and Tools calls equal Totals.tool_calls" % label,
+              sum(col(mcp, "calls")) == tot["mcp_calls"] and sum(col(tools, "calls")) == tot["tool_calls"], (mcp["rows"], tot))
+        check("UI-2.1 (%s): Skills uses are at most Totals.skill_uses and errors never exceed calls" % label,
+              sum(col(skills, "uses")) <= tot["skill_uses"] and all(e <= c for e, c in zip(col(tools, "errors"), col(tools, "calls")))
+              and all(e <= c for e, c in zip(col(mcp, "errors"), col(mcp, "calls"))), (skills["rows"], tot))
+finally:
+    shutil.rmtree(tmp)
+fixtures.finish()

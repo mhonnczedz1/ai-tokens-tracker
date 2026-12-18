@@ -1,0 +1,87 @@
+# Demo dashboards with one panel of each kind. Used by test_ui.py and the UI-1 checkpoint:
+#   TRACKER_DASHBOARDS=tracker/tests/ui_demo.toml python3 tracker/src/tracker.py serve
+# Every panel obeys the Period, Project, and Model filters.
+
+[[dashboards]]
+name = "UI demo"
+
+[[dashboards.panels]]
+title = "Totals"
+kind = "stat"
+width = "full"
+big = 4
+help = "Large tiles for the first four columns, the rest on a details line."
+sql = """{sessions} SELECT COALESCE(SUM(agent_s), 0) AS agent_s, COALESCE(SUM(active_s), 0) AS active_s,
+  COALESCE(SUM(i + o + cr + cw), 0) AS tokens, COUNT(*) AS sessions,
+  COALESCE(SUM(i), 0) AS input, COALESCE(SUM(o), 0) AS output, COALESCE(SUM(cr), 0) AS cache_read,
+  COALESCE(SUM(cw), 0) AS cache_write, COALESCE(SUM(wall_s), 0) AS wall_s
+  FROM s WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = s.session_id AND x.model = :model))"""
+
+[[dashboards.panels]]
+title = "Time per day"
+kind = "trend"
+width = "half"
+help = "Wide form: one column per line. Each session counts on the day it started."
+sql = """{sessions} SELECT date(started_at, 'unixepoch', 'localtime') AS day_local, SUM(agent_s) AS agent_s, SUM(active_s) AS active_s
+  FROM s WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = s.session_id AND x.model = :model))
+  GROUP BY day_local ORDER BY day_local"""
+
+[[dashboards.panels]]
+title = "Tokens per day"
+kind = "stacked"
+width = "half"
+help = "Stacked bars with a legend that toggles each series."
+sql = """{sessions} SELECT date(started_at, 'unixepoch', 'localtime') AS day_local, SUM(i) AS input, SUM(o) AS output,
+  SUM(cr) AS cache_read, SUM(cw) AS cache_write
+  FROM s WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = s.session_id AND x.model = :model))
+  GROUP BY day_local ORDER BY day_local"""
+
+[[dashboards.panels]]
+title = "Output tokens per day by model"
+kind = "stacked"
+width = "full"
+help = "Long form: day_local, series, value."
+sql = """{filter} SELECT date(f.started_at, 'unixepoch', 'localtime') AS day_local, m.model AS series, SUM(m.output_tokens) AS value
+  FROM messages m JOIN f USING (session_id) WHERE m.model IS NOT NULL AND (:model IS NULL OR m.model = :model)
+  GROUP BY day_local, m.model ORDER BY day_local"""
+
+[[dashboards.panels]]
+title = "Tool calls"
+kind = "share"
+width = "third"
+help = "Rows show the first 8, then Show all."
+pct = ["calls"]
+sql = """{filter} SELECT name AS tool, COUNT(*) AS calls, SUM(COALESCE(is_error, 0)) AS errors
+  FROM tool_calls JOIN f USING (session_id)
+  WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model))
+  GROUP BY name ORDER BY COUNT(*) DESC, name"""
+
+[[dashboards.panels]]
+title = "MCP calls"
+kind = "share"
+width = "third"
+help = "Two leading text columns are joined with a slash."
+pct = ["calls"]
+sql = """{filter} SELECT mcp_server AS server, mcp_tool AS tool, COUNT(*) AS calls
+  FROM tool_calls JOIN f USING (session_id) WHERE kind = 'mcp'
+  AND (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model))
+  GROUP BY mcp_server, mcp_tool ORDER BY COUNT(*) DESC, mcp_server, mcp_tool"""
+
+[[dashboards.panels]]
+title = "Sessions per project"
+kind = "bar"
+width = "third"
+help = "A bar panel: label and one value."
+sql = """{filter} SELECT project, COUNT(*) AS sessions FROM f
+  WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model))
+  GROUP BY project ORDER BY COUNT(*) DESC, project"""
+
+[[dashboards.panels]]
+title = "Latest sessions"
+kind = "table"
+width = "full"
+help = "Click a header to sort."
+sql = """{sessions} SELECT substr(session_id, 1, 8) AS session, project, datetime(started_at, 'unixepoch', 'localtime') AS started_local,
+  prompts, agent_s, active_s, wall_s, i + o + cr + cw AS tokens
+  FROM s WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = s.session_id AND x.model = :model))
+  ORDER BY started_at DESC LIMIT 50"""
