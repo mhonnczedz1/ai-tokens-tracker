@@ -1157,19 +1157,19 @@ Snippets for `browser_evaluate` (each must return `[]`):
 - [ ] UR-2.7 Human checkpoint: the user restarts the server and runs `test_serve.py`. Look at: groups, icons, sticky bar, chips, Back, Compare. Then a commit.
 
 ##### UR-3: Overview
-- [ ] UR-3.1 `_share` rule. Check: the cases `["share", ["cache_read_share", 0.4237], "42%"]` and a hover of `"42.4%"`; the rule set check gains `share` (reason: a new rule).
-- [ ] UR-3.2 Tile order; `tokens` on the Overview Models and Projects shares. Check: the UI-2.1 column order is updated (reason: tokens first); the share sums equal `Totals.tokens`.
-- [ ] UR-3.3 Token mix, Work groups, Work types hidden, sections, links. Check:
+- [x] UR-3.1 (columns ending in `_share` show as a percent, with the exact value on hover; format cases added, the rule list gains `share`) `_share` rule. Check: the cases `["share", ["cache_read_share", 0.4237], "42%"]` and a hover of `"42.4%"`; the rule set check gains `share` (reason: a new rule).
+- [x] UR-3.2 (Totals leads with Tokens, then Agent time, Active time, Sessions, Prompts; Overview Models and Projects gain `tokens`, with percents on tokens and agent time, ordered by tokens; their token columns sum to Totals.tokens at the defaults, with a model filter and at idle 1800; the old column-order check was updated because tokens now lead) Tile order; `tokens` on the Overview Models and Projects shares. Check: the UI-2.1 column order is updated (reason: tokens first); the share sums equal `Totals.tokens`.
+- [x] UR-3.3 (new `Token mix` and `Work groups`; `Work types` is hidden but still queryable; sections Tokens, Time and work, Loaded and used; links to Sessions, Models, Projects, Work and Tools and skills; Token mix sums to Totals.tokens, Work groups equals Activities/Share by group at three settings; the Overview order check was updated, and every shipped link names a page) Token mix, Work groups, Work types hidden, sections, links. Check:
   - Token mix sums to `Totals.tokens`.
   - Work groups equals `Activities/Share by group` at the defaults, with the model filter, and at idle=1800.
   - The Overview order check is updated (same reason).
   - Every `link` names a page.
-- [ ] UR-3.4 Setup use, Loaded but not used. Check:
+- [x] UR-3.4 (new `Setup use` stat and `Loaded but not used` bar; counts equal the two Loaded vs used tables, not-used rows are exactly those with no sessions used, a model that matches nothing gives zeros and no rows; new columns have definitions on the Reference page) Setup use, Loaded but not used. Check:
   - With no model filter, the counts equal the `Loaded vs used` rows: all of them, and those with sessions_used > 0.
   - Not-used rows are exactly the rows with sessions_used = 0.
   - A model that matches nothing gives zeros.
   - The variable rule passes.
-- [ ] UR-3.5 `sanity_ui.py` gains the new invariants and runs on real data; record the seconds per panel. Overview over 10 s goes to the review.
+- [x] UR-3.5 (`sanity_ui.py` gains the new invariants and passes on real data: 446 sessions, Overview 2.7 s, all panels 5.0 s, import and classify 22.5 s) `sanity_ui.py` gains the new invariants and runs on real data; record the seconds per panel. Overview over 10 s goes to the review.
 - [ ] UR-3.6 Human checkpoint: tokens, then time, then loaded and used. Then a commit.
 
 ##### UR-4: other pages, in order of value

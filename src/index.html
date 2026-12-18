@@ -250,6 +250,7 @@ textarea { width: 100%; height: 120px; font: var(--fs-label) ui-monospace, Menlo
 ["dur.hover",11527,"3h 12m 7s (11,527 s)"],["dur.hover",45,"45s (45 s)"],
 ["num",987,"987"],["num",9876,"9,876"],["num",35104,"35.1K"],["num",350400,"350K"],["num",999950,"1M"],["num",35104222,"35.1M"],["num",1234567890,"1.2B"],
 ["num.hover",35104222,"35,104,222"],["num.hover",987,"987"],
+["share",["cache_read_share",0.4237],"42%"],["share.hover",["cache_read_share",0.4237],"42.4%"],["share",["cache_read_share",0.004],"<1%"],["share",["used_share",1],"100%"],["share",["used_share",null],""],
 ["pct",0,"0%"],["pct",0.004,"<1%"],["pct",0.4237,"42%"],["pct",1,"100%"],["pct.hover",0.4237,"42.4%"],
 ["diff",["x_s",720],"+12m"],["diff",["x_s",-45],"-45s"],["diff",["x",0],"0"],["diff",["x",1500000],"+1.5M"],
 ["diff.hover",["x_s",720],"+12m 0s (720 s)"],["diff.hover",["x",1500000],"+1,500,000"],["diff.hover",["x",-3],"-3"],
@@ -332,12 +333,12 @@ function fmtLabel(c) {
   const t = String(c).replace(/_local$/, "").replace(/_s$/, " time").replace(/_/g, " ").trim();
   return (t.charAt(0).toUpperCase() + t.slice(1)).replace(/\bmcp\b/gi, "MCP");
 }
-const colKind = c => isDurCol(c) ? "dur" : c === "day_local" ? "day" : /_local$/.test(c) ? "dt" : c === "session_id" || c === "setup" || c === "prev_setup" ? "id" : "num";
+const colKind = c => isDurCol(c) ? "dur" : /_share$/.test(c) ? "share" : c === "day_local" ? "day" : /_local$/.test(c) ? "dt" : c === "session_id" || c === "setup" || c === "prev_setup" ? "id" : "num";
 // Returns [shown text, exact text]. Null is blank in tables and 0 in tiles.
 function fmtCell(c, v, tile) {
   if (v === null || v === undefined) return tile ? ["0", ""] : ["", ""];
   const k = colKind(c);
-  if (typeof v === "number") return k === "dur" ? [fmtDur(v), fmtDurExact(v)] : [fmtNum(v), exactNum(v)];
+  if (typeof v === "number") return k === "dur" ? [fmtDur(v), fmtDurExact(v)] : k === "share" ? [fmtPct(v), fmtPctExact(v)] : [fmtNum(v), exactNum(v)];
   const s = String(v);
   return k === "day" ? [fmtDay(s), fmtDayExact(s)] : k === "dt" ? [fmtDt(s), s] : k === "id" ? [fmtId(s), s] : [s, ""];
 }
@@ -349,6 +350,8 @@ function fmtCase(rule, x) {
     case "num.hover": return exactNum(x);
     case "pct": return fmtPct(x);
     case "pct.hover": return fmtPctExact(x);
+    case "share": return fmtCell(x[0], x[1])[0];
+    case "share.hover": return fmtCell(x[0], x[1])[1];
     case "diff": return fmtDiff(x[0], x[1]);
     case "diff.hover": return fmtDiffExact(x[0], x[1]);
     case "chg": return fmtChg(x[0], x[1]);
@@ -1532,6 +1535,7 @@ const GLOSSARY = {
   output: ["Tokens", "Tokens the model wrote, reasoning included."],
   cache_read: ["Tokens", "Input tokens served from the prompt cache, which is earlier context replayed."],
   cache_write: ["Tokens", "Input tokens written to the prompt cache so later steps can reuse them."],
+  part: ["Tokens", "Which kind of token: input, output, cache read or cache write."],
   label_input: ["Tokens", "Input of a step: the new context since the step before."],
   label_output: ["Tokens", "Output of a step, reasoning included."],
   label_reasoning: ["Tokens", "The part of a step's output spent on reasoning, where the log says so."],
@@ -1565,6 +1569,11 @@ const GLOSSARY = {
   sessions_loaded: ["Tools and skills", "Sessions in which the item was loaded, which means it was available."],
   sessions_used: ["Tools and skills", "Sessions in which the loaded item was actually used."],
   kind: ["Tools and skills", "What the item is: a skill or an MCP server."],
+  item: ["Tools and skills", "A skill or an MCP server, with its type in front."],
+  skills_loaded: ["Tools and skills", "Different skills that were loaded in at least one of the sessions shown."],
+  skills_used: ["Tools and skills", "Of those, the skills that were used in at least one session."],
+  mcp_servers_loaded: ["Tools and skills", "Different MCP servers that were loaded in at least one of the sessions shown."],
+  mcp_servers_used: ["Tools and skills", "Of those, the MCP servers that were called in at least one session."],
   name: ["Tools and skills", "Name of the skill or MCP server."],
   setup: ["Setups", "A setup is the set of instruction files, skills, MCP servers, model and effort that a session started with. This is its short id."],
   prev_setup: ["Setups", "The setup of the project's session before this one."],

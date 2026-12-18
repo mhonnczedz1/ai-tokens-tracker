@@ -76,8 +76,9 @@ title = "Totals"
 kind = "stat"
 big = 5
 delta = true
-sql = """{sessions} SELECT COALESCE(SUM(agent_s), 0) AS agent_s, COALESCE(SUM(active_s), 0) AS active_s,
-  COALESCE(SUM(i + o + cr + cw), 0) AS tokens, COUNT(*) AS sessions, COALESCE(SUM(prompts), 0) AS prompts,
+link = "Sessions"
+sql = """{sessions} SELECT COALESCE(SUM(i + o + cr + cw), 0) AS tokens, COALESCE(SUM(agent_s), 0) AS agent_s,
+  COALESCE(SUM(active_s), 0) AS active_s, COUNT(*) AS sessions, COALESCE(SUM(prompts), 0) AS prompts,
   COALESCE(SUM(i), 0) AS input, COALESCE(SUM(o), 0) AS output,
   COALESCE(SUM(cr), 0) AS cache_read, COALESCE(SUM(cw), 0) AS cache_write,
   COALESCE(SUM(calls), 0) AS tool_calls, COALESCE(SUM(mcp), 0) AS mcp_calls,
@@ -86,15 +87,8 @@ sql = """{sessions} SELECT COALESCE(SUM(agent_s), 0) AS agent_s, COALESCE(SUM(ac
 
 # Per-day panels count each session on the local day it started, so the days add up to Totals.
 [[dashboards.panels]]
-title = "Time per day"
-kind = "trend"
-width = "half"
-sql = """{sessions} SELECT date(started_at, 'unixepoch', 'localtime') AS day_local, SUM(agent_s) AS agent_s, SUM(active_s) AS active_s
-  FROM s WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.session_id AND m.model = :model))
-  GROUP BY day_local ORDER BY day_local"""
-
-[[dashboards.panels]]
 title = "Tokens per day"
+section = "Tokens"
 kind = "stacked"
 width = "half"
 sql = """{sessions} SELECT date(started_at, 'unixepoch', 'localtime') AS day_local, SUM(i) AS input, SUM(o) AS output,
@@ -105,8 +99,148 @@ sql = """{sessions} SELECT date(started_at, 'unixepoch', 'localtime') AS day_loc
 # Turns are classified by work_types.toml. Active time follows the same gap rule as Totals, and a gap before a prompt
 # belongs to that prompt's turn. The row "(outside turns)" is what is left of each total, so the rows add up to Totals.
 [[dashboards.panels]]
+title = "Token mix"
+kind = "share"
+width = "half"
+section = "Tokens"
+help = "Which kinds of token make up the total."
+sql = """{sessions}, m AS (SELECT COALESCE(SUM(i), 0) AS i, COALESCE(SUM(o), 0) AS o, COALESCE(SUM(cr), 0) AS cr, COALESCE(SUM(cw), 0) AS cw
+    FROM s WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.session_id AND m.model = :model)))
+  SELECT part, tokens FROM (SELECT 'Input' AS part, i AS tokens, 1 AS n FROM m UNION ALL SELECT 'Output', o, 2 FROM m
+    UNION ALL SELECT 'Cache read', cr, 3 FROM m UNION ALL SELECT 'Cache write', cw, 4 FROM m)
+  WHERE tokens > 0 ORDER BY n"""
+
+[[dashboards.panels]]
+title = "Models"
+section = "Tokens"
+link = "Models"
+kind = "share"
+width = "half"
+help = "Grouped by each session's main model."
+pct = ["tokens", "agent_s"]
+sql = """{sessions} SELECT COALESCE(ss.model, '(unknown)') AS model, SUM(i + o + cr + cw) AS tokens, SUM(agent_s) AS agent_s, SUM(active_s) AS active_s
+  FROM s LEFT JOIN session_setup ss USING (session_id)
+  WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.session_id AND m.model = :model))
+  GROUP BY COALESCE(ss.model, '(unknown)') ORDER BY SUM(i + o + cr + cw) DESC, SUM(agent_s) DESC, 1"""
+
+[[dashboards.panels]]
+title = "Projects"
+section = "Tokens"
+link = "Projects"
+kind = "share"
+width = "half"
+pct = ["tokens", "agent_s"]
+sql = """{sessions} SELECT project, SUM(i + o + cr + cw) AS tokens, SUM(agent_s) AS agent_s, SUM(active_s) AS active_s
+  FROM s WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.session_id AND m.model = :model))
+  GROUP BY project ORDER BY SUM(i + o + cr + cw) DESC, SUM(agent_s) DESC, project"""
+
+[[dashboards.panels]]
+title = "Time per day"
+section = "Time and work"
+kind = "trend"
+width = "half"
+sql = """{sessions} SELECT date(started_at, 'unixepoch', 'localtime') AS day_local, SUM(agent_s) AS agent_s, SUM(active_s) AS active_s
+  FROM s WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.session_id AND m.model = :model))
+  GROUP BY day_local ORDER BY day_local"""
+
+[[dashboards.panels]]
+title = "Work groups"
+kind = "share"
+width = "half"
+section = "Time and work"
+link = "Work"
+help = "Time and tokens by the kind of work each step did."
+pct = ["agent_s", "tokens"]
+sql = """{steps},
+  wa AS (SELECT id, MIN(grp) AS grp, MIN(grp_name) AS grp_name FROM work_activities GROUP BY id),
+  tm AS (SELECT wa.grp, SUM(st.agent_s) AS agent_s FROM st JOIN wa ON wa.id = st.activity GROUP BY wa.grp),
+  tk AS (SELECT wa.grp, SUM(t.label_input + t.label_output + COALESCE(t.label_reasoning, 0) + t.label_cached) AS tokens
+    FROM step_tokens t JOIN fm USING (session_id) JOIN wa ON wa.id = t.activity GROUP BY wa.grp),
+  sc AS (SELECT wa.grp, COUNT(*) AS steps FROM step_work sw JOIN fm USING (session_id) JOIN wa ON wa.id = sw.activity GROUP BY wa.grp),
+  gr AS (SELECT DISTINCT grp, grp_name FROM work_activities)
+  SELECT gr.grp_name, COALESCE(tm.agent_s, 0) AS agent_s, COALESCE(tk.tokens, 0) AS tokens, COALESCE(sc.steps, 0) AS steps
+  FROM gr LEFT JOIN tm USING (grp) LEFT JOIN tk USING (grp) LEFT JOIN sc USING (grp)
+  WHERE COALESCE(tm.agent_s, 0) > 0 OR COALESCE(tk.tokens, 0) > 0 OR COALESCE(sc.steps, 0) > 0
+  ORDER BY gr.grp = 'unclassified', CAST(gr.grp AS INTEGER), gr.grp"""
+
+[[dashboards.panels]]
+title = "Setup use"
+kind = "stat"
+width = "half"
+big = 4
+section = "Loaded and used"
+link = "Tools and skills"
+help = "Skills and MCP servers that were loaded, and how many of them were used."
+sql = """{filter},
+  fm AS (SELECT session_id FROM f WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model))),
+  sk AS (SELECT i.item, COUNT(DISTINCT i.session_id) AS loaded, COUNT(DISTINCT u.session_id) AS used
+    FROM setup_items i LEFT JOIN skill_uses_shown u ON u.session_id = i.session_id AND u.skill = i.item
+    WHERE i.kind = 'skill' AND i.session_id IN (SELECT session_id FROM fm) GROUP BY i.item),
+  mc AS (SELECT i.item, COUNT(DISTINCT i.session_id) AS loaded, COUNT(DISTINCT t.session_id) AS used
+    FROM setup_items i LEFT JOIN tool_calls t ON t.session_id = i.session_id AND t.kind = 'mcp' AND t.mcp_server = i.item
+    WHERE i.kind = 'mcp' AND i.session_id IN (SELECT session_id FROM fm) GROUP BY i.item)
+  SELECT (SELECT COUNT(*) FROM sk) AS skills_loaded, (SELECT COUNT(*) FROM sk WHERE used > 0) AS skills_used,
+    (SELECT COUNT(*) FROM mc) AS mcp_servers_loaded, (SELECT COUNT(*) FROM mc WHERE used > 0) AS mcp_servers_used"""
+
+[[dashboards.panels]]
+title = "Loaded but not used"
+kind = "bar"
+width = "half"
+section = "Loaded and used"
+link = "Tools and skills"
+help = "Sessions in which a skill or MCP server was loaded and never used."
+sql = """{filter},
+  fm AS (SELECT session_id FROM f WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model))),
+  sk AS (SELECT i.item, COUNT(DISTINCT i.session_id) AS loaded, COUNT(DISTINCT u.session_id) AS used
+    FROM setup_items i LEFT JOIN skill_uses_shown u ON u.session_id = i.session_id AND u.skill = i.item
+    WHERE i.kind = 'skill' AND i.session_id IN (SELECT session_id FROM fm) GROUP BY i.item),
+  mc AS (SELECT i.item, COUNT(DISTINCT i.session_id) AS loaded, COUNT(DISTINCT t.session_id) AS used
+    FROM setup_items i LEFT JOIN tool_calls t ON t.session_id = i.session_id AND t.kind = 'mcp' AND t.mcp_server = i.item
+    WHERE i.kind = 'mcp' AND i.session_id IN (SELECT session_id FROM fm) GROUP BY i.item)
+  SELECT item, sessions_loaded FROM (SELECT 'skill: ' || item AS item, loaded AS sessions_loaded FROM sk WHERE used = 0
+    UNION ALL SELECT 'MCP server: ' || item, loaded FROM mc WHERE used = 0) ORDER BY sessions_loaded DESC, item"""
+
+[[dashboards.panels]]
+title = "Skills"
+section = "Loaded and used"
+link = "Tools and skills"
+kind = "share"
+width = "third"
+pct = ["uses"]
+sql = """{filter} SELECT skill, COUNT(*) AS uses, COUNT(DISTINCT session_id) AS sessions
+  FROM skill_uses_shown JOIN f USING (session_id)
+  WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model))
+  GROUP BY skill ORDER BY COUNT(*) DESC, skill"""
+
+[[dashboards.panels]]
+title = "MCP servers"
+section = "Loaded and used"
+link = "Tools and skills"
+kind = "share"
+width = "third"
+pct = ["calls"]
+sql = """{filter} SELECT mcp_server AS server, COUNT(*) AS calls, SUM(COALESCE(is_error, 0)) AS errors,
+  COUNT(DISTINCT session_id) AS sessions
+  FROM tool_calls JOIN f USING (session_id) WHERE kind = 'mcp'
+  AND (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model))
+  GROUP BY mcp_server ORDER BY COUNT(*) DESC, mcp_server"""
+
+[[dashboards.panels]]
+title = "Tools"
+section = "Loaded and used"
+link = "Tools and skills"
+kind = "share"
+width = "third"
+pct = ["calls"]
+sql = """{filter} SELECT name AS tool, COUNT(*) AS calls, SUM(COALESCE(is_error, 0)) AS errors
+  FROM tool_calls JOIN f USING (session_id)
+  WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model))
+  GROUP BY name ORDER BY COUNT(*) DESC, name"""
+
+[[dashboards.panels]]
 title = "Work types"
 kind = "share"
+hidden = true
 width = "third"
 pct = ["agent_s", "active_s"]
 sql = """{filter}, fm AS (SELECT session_id FROM f WHERE (:model IS NULL OR EXISTS
@@ -130,57 +264,6 @@ sql = """{filter}, fm AS (SELECT session_id FROM f WHERE (:model IS NULL OR EXIS
     FROM wt)
   WHERE agent_s > 0.001 OR active_s > 0.001
   ORDER BY work_type = '(outside turns)', agent_s DESC, work_type"""
-
-[[dashboards.panels]]
-title = "Projects"
-kind = "share"
-width = "third"
-pct = ["agent_s", "active_s"]
-sql = """{sessions} SELECT project, SUM(agent_s) AS agent_s, SUM(active_s) AS active_s
-  FROM s WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.session_id AND m.model = :model))
-  GROUP BY project ORDER BY SUM(agent_s) DESC, project"""
-
-[[dashboards.panels]]
-title = "Models"
-kind = "share"
-width = "third"
-help = "Grouped by each session's main model."
-pct = ["agent_s", "active_s"]
-sql = """{sessions} SELECT COALESCE(ss.model, '(unknown)') AS model, SUM(agent_s) AS agent_s, SUM(active_s) AS active_s
-  FROM s LEFT JOIN session_setup ss USING (session_id)
-  WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.session_id AND m.model = :model))
-  GROUP BY COALESCE(ss.model, '(unknown)') ORDER BY SUM(agent_s) DESC, 1"""
-
-[[dashboards.panels]]
-title = "Skills"
-kind = "share"
-width = "third"
-pct = ["uses"]
-sql = """{filter} SELECT skill, COUNT(*) AS uses, COUNT(DISTINCT session_id) AS sessions
-  FROM skill_uses_shown JOIN f USING (session_id)
-  WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model))
-  GROUP BY skill ORDER BY COUNT(*) DESC, skill"""
-
-[[dashboards.panels]]
-title = "MCP servers"
-kind = "share"
-width = "third"
-pct = ["calls"]
-sql = """{filter} SELECT mcp_server AS server, COUNT(*) AS calls, SUM(COALESCE(is_error, 0)) AS errors,
-  COUNT(DISTINCT session_id) AS sessions
-  FROM tool_calls JOIN f USING (session_id) WHERE kind = 'mcp'
-  AND (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model))
-  GROUP BY mcp_server ORDER BY COUNT(*) DESC, mcp_server"""
-
-[[dashboards.panels]]
-title = "Tools"
-kind = "share"
-width = "third"
-pct = ["calls"]
-sql = """{filter} SELECT name AS tool, COUNT(*) AS calls, SUM(COALESCE(is_error, 0)) AS errors
-  FROM tool_calls JOIN f USING (session_id)
-  WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages x WHERE x.session_id = f.session_id AND x.model = :model))
-  GROUP BY name ORDER BY COUNT(*) DESC, name"""
 
 [[dashboards.panels]]
 title = "Output tokens per day"

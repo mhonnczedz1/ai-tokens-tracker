@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Manual check of the Overview and Work pages on real transcripts. Imports them into a temp database, runs every panel of
+"""Manual check of the Overview and Work pages (tokens, mix, work groups, loaded and used) on real transcripts. Imports them into a temp database, runs every panel of
 Overview and the Work page at the defaults (all time) and for Last 30 days, and prints only: pass or fail per invariant,
 row counts, and seconds per panel. Never prints names, paths, commands, or text.
 
@@ -86,6 +86,17 @@ try:
         sh, dy = res[("Activities", "Share by group")], res[("Activities", "Agent time per day by group")]
         check("Activities group agent time equals Totals", close(sum(col(sh, "agent_s")), tot["agent_s"]))
         check("Activities per-day group time equals the group share", close(sum(col(dy, "agent_s")), sum(col(sh, "agent_s"))))
+        for title in ("Projects", "Models"):
+            check("%s tokens equal Totals.tokens" % title, sum(col(res[("Overview", title)], "tokens")) == tot["tokens"])
+        check("Token mix equals Totals.tokens", sum(col(res[("Overview", "Token mix")], "tokens")) == tot["tokens"])
+        check("Work groups equal Activities group share", res[("Overview", "Work groups")]["rows"] == sh["rows"])
+        su = dict(zip(res[("Overview", "Setup use")]["columns"], res[("Overview", "Setup use")]["rows"][0]))
+        lv_s = serve.run_panel(db, cfg, dict(qs, d=["Skills"], p=["Loaded vs used"]))
+        lv_m = serve.run_panel(db, cfg, dict(qs, d=["Tools and MCP"], p=["Loaded vs used"]))
+        check("Setup use equals the Loaded vs used rows", su == {"skills_loaded": len(lv_s["rows"]), "skills_used": sum(1 for r in lv_s["rows"] if r[2] > 0),
+              "mcp_servers_loaded": len(lv_m["rows"]), "mcp_servers_used": sum(1 for r in lv_m["rows"] if r[2] > 0)})
+        check("Loaded but not used is exactly the rows with no sessions used", len(res[("Overview", "Loaded but not used")]["rows"]) ==
+              sum(1 for r in lv_s["rows"] if r[2] == 0) + sum(1 for r in lv_m["rows"] if r[2] == 0))
         slow = sorted(((s, k[0] + "/" + k[1]) for k, (r, s) in cache.items()), reverse=True)
         print("   seconds per panel (slowest first, panel titles only):")
         for s, k in slow:

@@ -162,12 +162,15 @@ try:
     # UI-1.4 formatters
     cases = json.loads(re.search(r'id="format-cases">\s*(.*?)\s*</script>', html, re.S).group(1))
     rules = {c[0].split(".")[0] for c in cases}
-    check("every rule in the formatting table has a case", rules == {"dur", "num", "pct", "diff", "chg", "day", "dt", "id", "null", "label"}, rules)
+    check("every rule in the formatting table has a case", rules == {"dur", "num", "pct", "share", "diff", "chg", "day", "dt", "id", "null", "label"}, rules)
+    null_placeholder = None
     table = [("dur", 0, "0s"), ("dur", 45, "45s"), ("dur", 245, "4m 5s"), ("dur", 2040, "34m"), ("dur", 11527, "3h 12m"), ("dur", 400000, "111h"),
              ("dur.hover", 11527, "3h 12m 7s (11,527 s)"),
              ("num", 987, "987"), ("num", 9876, "9,876"), ("num", 35104, "35.1K"), ("num", 350400, "350K"), ("num", 999950, "1M"),
              ("num", 35104222, "35.1M"), ("num", 1234567890, "1.2B"), ("num.hover", 35104222, "35,104,222"),
              ("pct", 0, "0%"), ("pct", 0.004, "<1%"), ("pct", 0.4237, "42%"), ("pct", 1, "100%"), ("pct.hover", 0.4237, "42.4%"),
+             ("share", ["cache_read_share", 0.4237], "42%"), ("share.hover", ["cache_read_share", 0.4237], "42.4%"), ("share", ["cache_read_share", 0.004], "<1%"),
+             ("share", ["used_share", 1], "100%"), ("share", ["used_share", null_placeholder], ""),
              ("diff", ["x_s", 720], "+12m"), ("diff", ["x_s", -45], "-45s"), ("diff", ["x", 0], "0"), ("diff", ["x", 1500000], "+1.5M"),
              ("chg", [10, 12], "+20%"), ("chg", [0, 5], "n/a (A is 0)"), ("chg", [0, 0], "0%"),
              ("day", "2026-12-07", "Dec 7"), ("day.hover", "2026-12-07", "Mon 2026-12-07"),
@@ -657,9 +660,16 @@ eq("no NaN anywhere", [fmtNum(NaN), fmtNum(Infinity), fmtDur(NaN), fmtChg(NaN, 1
                if not re.search(r":%s\b" % v, serve.expand(p["sql"]))]
     check("UI-2.1: every Overview panel uses every variable its dashboard shows except idle", not ov_gaps, ov_gaps)
     check("UI-2.1: Overview order, Totals tiles, and the hidden panel",
-          [p["title"] for p in ov["panels"]] == ["Totals", "Time per day", "Tokens per day", "Work types", "Projects", "Models",
-                                                  "Skills", "MCP servers", "Tools", "Output tokens per day"]
-          and ov["panels"][0].get("big") == 5 and ov["panels"][0].get("delta") is True and ov["panels"][-1].get("hidden") is True)
+          [p["title"] for p in ov["panels"]] == ["Totals", "Tokens per day", "Token mix", "Models", "Projects", "Time per day", "Work groups",
+                                                  "Setup use", "Loaded but not used", "Skills", "MCP servers", "Tools", "Work types", "Output tokens per day"]
+          and ov["panels"][0].get("big") == 5 and ov["panels"][0].get("delta") is True and all(p.get("hidden") is True for p in ov["panels"][-2:])
+          and not any(p.get("hidden") for p in ov["panels"][:-2]), [p["title"] for p in ov["panels"]])
+    page_names = {x["page"] for x in serve.describe(db, cfg)["dashboards"] if not x["hidden"]}
+    check("UR-3.3: every panel link names a page, and every Overview section has panels",
+          all(p["link"] in page_names for d in cfg["dashboards"] for p in serve.describe(db, cfg)["dashboards"][cfg["dashboards"].index(d)]["panels"] if p["link"])
+          and [p["section"] for p in serve.describe(db, cfg)["dashboards"][0]["panels"] if p["section"]] and
+          [p["section"] for p in next(x for x in serve.describe(db, cfg)["dashboards"] if x["name"] == "Overview")["panels"] if not p["hidden"]][1:] ==
+          ["Tokens"] * 4 + ["Time and work"] * 2 + ["Loaded and used"] * 5, "")
     for label, qs in (("defaults", {}), ("model=demo-model-a", {"model": ["demo-model-a"]}), ("idle=1800", {"idle": ["1800"]})):
         def panel(title):
             return serve.run_panel(db, cfg, dict(qs, d=["Overview"], p=[title]))
@@ -669,7 +679,7 @@ eq("no NaN anywhere", [fmtNum(NaN), fmtNum(Infinity), fmtDur(NaN), fmtChg(NaN, 1
         tr = panel("Totals")
         tot = dict(zip(tr["columns"], tr["rows"][0]))
         check("UI-2.1 (%s): Totals starts with the large tiles and has tokens and wall_s" % label,
-              tr["columns"][:5] == ["agent_s", "active_s", "tokens", "sessions", "prompts"] and "wall_s" in tot
+              tr["columns"][:5] == ["tokens", "agent_s", "active_s", "sessions", "prompts"] and "wall_s" in tot
               and tot["tokens"] == tot["input"] + tot["output"] + tot["cache_read"] + tot["cache_write"], tr["columns"])
         time_r, tok_r = panel("Time per day"), panel("Tokens per day")
         close = lambda a, b: abs(a - b) < 1e-6 * max(1, abs(b))
@@ -677,6 +687,10 @@ eq("no NaN anywhere", [fmtNum(NaN), fmtNum(Infinity), fmtDur(NaN), fmtChg(NaN, 1
               close(sum(col(time_r, "agent_s")), tot["agent_s"]) and close(sum(col(time_r, "active_s")), tot["active_s"]), (time_r["rows"][:2], tot))
         check("UI-2.1 (%s): per-day token sums equal Totals.tokens" % label,
               sum(sum(r[1:]) for r in tok_r["rows"]) == tot["tokens"], (tok_r["rows"][:2], tot["tokens"]))
+        for title in ("Projects", "Models"):
+            r = panel(title)
+            check("UR-3.2 (%s): %s tokens add up to Totals.tokens and the token column leads" % (label, title),
+                  r["columns"][1] == "tokens" and sum(col(r, "tokens")) == tot["tokens"], (r["columns"], col(r, "tokens"), tot["tokens"]))
         for title in ("Projects", "Models", "Work types"):
             r = panel(title)
             check("UI-2.1 (%s): %s rows add up to Totals (agent and active time)" % (label, title),
@@ -690,6 +704,27 @@ eq("no NaN anywhere", [fmtNum(NaN), fmtNum(Infinity), fmtDur(NaN), fmtChg(NaN, 1
         check("UI-2.1 (%s): Skills uses are at most Totals.skill_uses and errors never exceed calls" % label,
               sum(col(skills, "uses")) <= tot["skill_uses"] and all(e <= c for e, c in zip(col(tools, "errors"), col(tools, "calls")))
               and all(e <= c for e, c in zip(col(mcp, "errors"), col(mcp, "calls"))), (skills["rows"], tot))
+        mix = panel("Token mix")
+        check("UR-3.3 (%s): Token mix sums to Totals.tokens, in the order input, output, cache read, cache write" % label,
+              sum(col(mix, "tokens")) == tot["tokens"] and col(mix, "part") == [x for x in ("Input", "Output", "Cache read", "Cache write") if x in col(mix, "part")]
+              and all(v > 0 for v in col(mix, "tokens")), mix["rows"])
+        wg, ag = panel("Work groups"), serve.run_panel(db, cfg, dict(qs, d=["Activities"], p=["Share by group"]))
+        check("UR-3.3 (%s): Work groups equals Activities/Share by group" % label, wg["columns"] == ag["columns"] and wg["rows"] == ag["rows"] and wg["rows"], (wg["rows"], ag["rows"]))
+        su, nu = panel("Setup use"), panel("Loaded but not used")
+        mv = {"model": qs["model"]} if "model" in qs else {}
+        lv_s = serve.run_panel(db, cfg, dict(mv, d=["Skills"], p=["Loaded vs used"]))
+        lv_m = serve.run_panel(db, cfg, dict(mv, d=["Tools and MCP"], p=["Loaded vs used"]))
+        su1 = dict(zip(su["columns"], su["rows"][0]))
+        if "model" not in qs:
+            check("UR-3.4 (%s): Setup use counts equal the Loaded vs used rows" % label,
+                  su1 == {"skills_loaded": len(lv_s["rows"]), "skills_used": sum(1 for r in lv_s["rows"] if r[2] > 0),
+                          "mcp_servers_loaded": len(lv_m["rows"]), "mcp_servers_used": sum(1 for r in lv_m["rows"] if r[2] > 0)}, (su1, lv_s["rows"], lv_m["rows"]))
+            want = sorted(["skill: %s" % r[0] for r in lv_s["rows"] if r[2] == 0] + ["MCP server: %s" % r[0] for r in lv_m["rows"] if r[2] == 0])
+            check("UR-3.4 (%s): Loaded but not used lists exactly the rows with no sessions used" % label, sorted(col(nu, "item")) == want, (nu["rows"], want))
+        check("UR-3.4 (%s): Setup use never counts more used than loaded" % label, su1["skills_used"] <= su1["skills_loaded"] and su1["mcp_servers_used"] <= su1["mcp_servers_loaded"], su1)
+    none = {"model": ["no-such-model"]}
+    check("UR-3.4: a model that matches nothing gives zeros and no rows",
+          set(serve.run_panel(db, cfg, dict(none, d=["Overview"], p=["Setup use"]))["rows"][0]) == {0} and serve.run_panel(db, cfg, dict(none, d=["Overview"], p=["Loaded but not used"]))["rows"] == [])
 finally:
     shutil.rmtree(tmp)
 fixtures.finish()
