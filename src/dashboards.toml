@@ -499,6 +499,7 @@ name = "Compare"
 
 [[dashboards.panels]]
 title = "Totals"
+width = "half"
 sql = """{sessions}, fs AS (SELECT s.* FROM s LEFT JOIN session_setup ss USING (session_id)
     WHERE (:setup IS NULL OR ss.setup_id = :setup)
     AND (:model IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.session_id AND m.model = :model)))
@@ -511,6 +512,7 @@ sql = """{sessions}, fs AS (SELECT s.* FROM s LEFT JOIN session_setup ss USING (
 
 [[dashboards.panels]]
 title = "Per prompt"
+width = "half"
 help = "Each total divided by the number of prompts."
 sql = """{sessions}, fs AS (SELECT s.* FROM s LEFT JOIN session_setup ss USING (session_id)
     WHERE (:setup IS NULL OR ss.setup_id = :setup)

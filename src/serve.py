@@ -74,6 +74,9 @@ def bad_dashboard(d):
                 return who + ": %s must be true or false" % k
         if "big" in p and not (isinstance(p["big"], int) and not isinstance(p["big"], bool) and p["big"] >= 1):
             return who + ": big must be a whole number of at least 1"
+        for k in ("section", "link"):
+            if k in p and not (isinstance(p[k], str) and p[k].strip()):
+                return who + ": %s must be text" % k
         if "pct" in p and not (isinstance(p["pct"], list) and all(isinstance(c, str) for c in p["pct"])):
             return who + ": pct must be a list of column names"
     return None
@@ -174,7 +177,7 @@ def describe(db, cfg):
         {"name": d["name"], "page": page(d), "hidden": d.get("hidden", False), "vars": panel_vars(cfg, d),
          "panels": [{"title": p["title"], "kind": p.get("kind", "table"), "width": p.get("width", "full"),
                      "hidden": p.get("hidden", False), "help": p.get("help", ""), "big": p.get("big"),
-                     "delta": p.get("delta", False), "pct": p.get("pct"),
+                     "delta": p.get("delta", False), "pct": p.get("pct"), "section": p.get("section", ""), "link": p.get("link", ""),
                      "limited": bool(re.search(r"\bLIMIT\b", p["sql"], re.I))} for p in d["panels"]]}
         for d in cfg["dashboards"]]}
 

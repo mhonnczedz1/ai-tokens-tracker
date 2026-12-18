@@ -34,18 +34,39 @@ button, select, input, textarea, a, summary { transition: background-color .12s,
 .app { display: grid; grid-template-columns: 220px minmax(0, 1fr); min-height: 100vh; }
 .side { background: var(--surface-2); border-right: 1px solid var(--border); padding: var(--sp-4) var(--sp-3); position: sticky; top: 0; height: 100vh; overflow: auto; }
 .brand { font-size: var(--fs-section); font-weight: 600; padding: var(--sp-1) var(--sp-3) var(--sp-3); }
-.side a { display: flex; align-items: center; min-height: var(--control-h); padding: 0 var(--sp-3); border-radius: var(--radius-sm); color: var(--text); text-decoration: none; }
+.side a { display: flex; align-items: center; gap: var(--sp-2); min-height: var(--control-h); padding: 0 var(--sp-3); border-radius: var(--radius-sm); color: var(--text); text-decoration: none; }
 .side a:hover { background: var(--surface); }
 .side a[aria-current="page"] { background: var(--surface); color: var(--accent); font-weight: 600; box-shadow: inset 0 0 0 1px var(--accent); }
-.side .divider { border-top: 1px solid var(--border); margin-top: var(--sp-3); padding-top: var(--sp-3); }
-main { max-width: 1600px; width: 100%; padding: var(--sp-4) var(--sp-5) var(--sp-6); }
+.navgroup + .navgroup { margin-top: var(--sp-4); }
+.navhead { padding: 0 var(--sp-3) var(--sp-1); font-size: var(--fs-small); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--text-muted); }
+.navlist { list-style: none; margin: 0; padding: 0; }
+.side .ico { flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+main { max-width: 1600px; width: 100%; padding: 0 var(--sp-5) var(--sp-6); }
 main[tabindex="-1"]:focus-visible { outline: none; }
-h1 { font-size: var(--fs-page); font-weight: 600; margin: var(--sp-5) 0 var(--sp-4); }
+h1 { font-size: var(--fs-page); font-weight: 600; margin: var(--sp-5) 0 var(--sp-1); }
+.pinfo { min-height: 1.45em; margin: 0 0 var(--sp-4); color: var(--text-muted); }
 h1[tabindex="-1"]:focus-visible { outline: none; }
 h2 { font-size: var(--fs-section); font-weight: 600; margin: 0; }
 h3, .panel h2 { font-size: var(--fs-card); font-weight: 600; margin: 0; }
-h2.dash { grid-column: 1 / -1; margin: var(--sp-5) 0 0; }
+h1, h2, h3, .panel { scroll-margin-top: calc(var(--bar-h) + var(--sp-3)); }
+h2.dash { grid-column: 1 / -1; margin: var(--sp-4) 0 0; }
 .grid > h2.dash:first-child { margin-top: 0; }
+.fbar { position: sticky; top: 0; z-index: 10; display: flex; flex-direction: column; gap: var(--sp-2); background: var(--bg); border-bottom: 1px solid var(--border); padding: var(--sp-3) 0; }
+.fbar-main { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-4); min-height: var(--control-h); }
+.ifield { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.ifield select { min-width: 0; max-width: 240px; }
+.ifield label, .ifield .lbl { font-size: var(--fs-label); color: var(--text-muted); }
+.fbar.cmp { display: grid; grid-template-columns: auto minmax(0, 340px) auto auto minmax(0, 1fr) auto; align-items: center; gap: var(--sp-2) var(--sp-4); }
+.fbar.cmp .fbar-main { display: contents; }
+.chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-left: auto; }
+.chip { background: var(--surface-2); border-color: var(--border); }
+.range > summary { max-width: 360px; overflow: hidden; text-overflow: ellipsis; }
+.more:not(.range) > .pop { left: auto; right: 0; }
+.rangepop { width: 300px; gap: var(--sp-3); }
+.presets { display: flex; flex-direction: column; gap: var(--sp-1); }
+.presets .btn { justify-content: flex-start; }
+.rangecustom { display: flex; flex-direction: column; gap: var(--sp-2); border-top: 1px solid var(--border); padding-top: var(--sp-3); }
+.rangecustom .lbl { font-size: var(--fs-small); color: var(--text-muted); }
 .filters { display: flex; flex-wrap: wrap; gap: var(--sp-3) var(--sp-4); align-items: flex-end; }
 .field { display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0; }
 .field label, .field .lbl { font-size: var(--fs-small); color: var(--text-muted); }
@@ -56,7 +77,7 @@ textarea { font: inherit; font-size: var(--fs-label); color: var(--text); backgr
 select:hover, input:hover, .btn:hover, details > summary:hover { background: var(--surface-2); }
 select:disabled, input:disabled, .btn:disabled { color: var(--text-muted); background: var(--surface-2); border-color: var(--border); cursor: not-allowed; }
 input[type="date"]::-webkit-datetime-edit { padding: 0; }
-.btn, details > summary { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-2); padding: 0 var(--control-px); cursor: pointer; white-space: nowrap; line-height: 1; }
+.btn, details > summary { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-2); padding: 0 var(--control-px); cursor: pointer; white-space: nowrap; line-height: 1; text-decoration: none; }
 .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--surface); font-weight: 600; }
 .btn.primary:hover { background: var(--accent); filter: brightness(1.08); }
@@ -83,9 +104,12 @@ details[open] > summary { border-color: var(--accent); color: var(--accent); }
 @media (max-width: 899px) {
   .app { grid-template-columns: 1fr; }
   .side { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1); padding: var(--sp-2) var(--sp-3); }
-  .side .divider { border-top: 0; margin: 0; padding: 0; }
+  .navgroup, .navlist { display: flex; flex-wrap: wrap; gap: var(--sp-1); }
+  .navgroup + .navgroup { margin-top: 0; }
+  .navhead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); padding: 0; }
   .brand { padding: var(--sp-1) var(--sp-3); }
-  main { padding: var(--sp-3); }
+  main { padding: 0 var(--sp-3) var(--sp-3); }
+  .fbar { position: static; }
 }
 .panel { display: flex; flex-direction: column; gap: var(--sp-3); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--sp-4); min-width: 0; }
 .phead { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--sp-3); }
@@ -133,7 +157,6 @@ td.lbl { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; }
 .cmp-row { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4); align-items: flex-end; margin-bottom: var(--sp-2); }
 details.guide { margin: 0 0 var(--sp-3); }
 details.guide pre { max-height: 360px; overflow: auto; padding: var(--sp-3); margin: var(--sp-2) 0 0; font-size: var(--fs-small); white-space: pre-wrap; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); }
-.cmp-row select { max-width: 240px; }
 .cmp-tag { display: flex; align-items: center; height: var(--control-h); width: 20px; font-weight: 600; }
 .scrim { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, .45); }
 .drawer { position: fixed; top: 0; right: 0; bottom: 0; z-index: 50; width: min(720px, 100%); overflow: auto; padding: var(--sp-4) var(--sp-5) var(--sp-6);
@@ -189,7 +212,9 @@ textarea { width: 100%; height: 120px; font: var(--fs-label) ui-monospace, Menlo
 #selftest { padding: 0; }
 #selftest li { list-style: none; font: var(--fs-label) ui-monospace, Menlo, monospace; }
 #selftest .bad { color: var(--state-error); }
-.e3d-bar { display: flex; flex-wrap: wrap; gap: var(--sp-3); align-items: flex-end; margin-bottom: var(--sp-3); }
+.e3d-bar { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4); align-items: center; margin-bottom: var(--sp-3); }
+.e3d-bar .push { margin-left: auto; }
+.e3d-tools { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-2); }
 .e3d-stage { position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--sp-3); }
 .e3d-canvas { display: block; width: 100%; height: 520px; cursor: grab; touch-action: none; }
 .e3d-canvas.drag { cursor: grabbing; }
@@ -459,6 +484,19 @@ function foldSeries(D) {
   other.total = other.vals.reduce((a, b) => a + b, 0);
   return { days: D.days, series: [...top, other] };
 }
+// The filters that differ from their default, as chips; the period never is one, and neither is a filter the page does not use.
+// defs: [{ key, name, def, used, label(value) }], read from S[key] or, for extra variables, S.extra[key].
+function activeFilters(S, defs) {
+  return defs.filter(d => d.used).map(d => ({ d, v: S[d.key] ?? (S.extra && S.extra[d.key]) ?? d.def })).filter(x => x.v !== x.d.def)
+    .map(x => ({ key: x.d.key, name: x.d.name, text: x.d.label(x.v) }));
+}
+// Sidebar order: the planned groups first, then any page of your own, then SQL. A page that is missing is skipped, and so is an empty group.
+const NAV_PLAN = [[null, ["Overview", "Explore 3D"]], ["Usage", ["Models", "Projects", "Work"]], ["Setup", ["Tools and skills", "Setups"]], ["Investigate", ["Sessions", "Compare"]]];
+function navGroups(have) {
+  const planned = new Set(NAV_PLAN.flatMap(g => g[1])), groups = NAV_PLAN.map(([heading, names]) => ({ heading, items: names.filter(n => have.includes(n)) }));
+  groups.push({ heading: "Your pages", items: have.filter(n => !planned.has(n) && n !== "SQL") }, { heading: "Query", items: have.includes("SQL") ? ["SQL"] : [] });
+  return groups.filter(g => g.items.length);
+}
 // Explore 3D helpers. Time is lopsided, so color follows its square root (a linear scale leaves all but the top cell pale).
 const CAM_MIN = 0.25, CAM_MAX = 12, TOP_PITCH = 1.4;
 function heatT(sec, max) { return max > 0 && sec > 0 ? Math.min(1, Math.sqrt(sec / max)) : 0; }
@@ -477,7 +515,7 @@ function topCell(cells) {
   return best;
 }
 // Axis labels. fitLabel keeps as much of a name as fits in maxPx (measure gives a string's width). nudgeLabel finds a spot that touches
-// no placed box: the label's own spot, then pushed outward (dir is -1 for a label that runs left, 1 for right, 0 for none) in steps of 8 px.
+// no placed box: the label's own spot, then pushed outward (dir is -1 for a label that runs left, 1 for right, 0 for none) in steps of 8 px, up to 64.
 // A label is never moved up or down, because beside the wrong row it would point at the wrong cell. Null when nothing is free.
 function fitLabel(text, maxPx, measure) {
   if (measure(text) <= maxPx) return text;
@@ -488,7 +526,7 @@ function fitLabel(text, maxPx, measure) {
 }
 const boxesHit = (a, b, pad) => a.x < b.x + b.w + pad && b.x < a.x + a.w + pad && a.y < b.y + b.h + pad && b.y < a.y + a.h + pad;
 function nudgeLabel(placed, box, dir) {
-  for (const dx of dir ? [0, 8, 16, 24] : [0]) { const t = { x: box.x + dir * dx, y: box.y, w: box.w, h: box.h }; if (!placed.some(p => boxesHit(p, t, 1))) return t; }
+  for (const dx of dir ? [0, 8, 16, 24, 32, 40, 48, 64] : [0]) { const t = { x: box.x + dir * dx, y: box.y, w: box.w, h: box.h }; if (!placed.some(p => boxesHit(p, t, 1))) return t; }
   return null;
 }
 // An axis seen edge-on (a side view) has its labels piled in one spot: a step along it covers under a third of a cell on screen.
@@ -528,7 +566,7 @@ function labelNode(c) {
 }
 const tileLabel = c => { const t = labelNode(c); t.classList.add("k"); return t; };
 
-let cfg, S, pages = [], page = null, gen = 0, sqlGen = 0, assigned = new Map(), openMore = null, hideChart = null;
+let cfg, S, pages = [], page = null, gen = 0, sqlGen = 0, assigned = new Map(), hideChart = null;
 const HANDLED = ["since", "start", "end", "idle", "project", "model"];
 const announce = m => { $("live").textContent = m; };
 const pv = k => !!page && page.vars.has(k);
@@ -808,6 +846,14 @@ function emptyText() {
 }
 
 const fetchPanel = async qs => (await fetch("/api/panel?" + qs)).json();
+// "Open <page>" in the card footer, for a panel that names a page; the link keeps the filters.
+function addLink(view, name) {
+  const pg = name && view.classList && view.classList.contains("pv") && pages.find(x => x.name === name);
+  if (!pg) return;
+  let f = view.querySelector(":scope > .pfoot");
+  if (!f) { f = el("div", "pfoot", el("div", "pfl"), el("div", "pfr")); view.append(f); }
+  f.querySelector(".pfr").append(Object.assign(el("a", "btn subtle", "Open " + pg.name), { href: hashFor(pg.slug) }));
+}
 function makePanel(d, p, level, emptyMsg) {
   const root = el("section", "panel w-" + (p.width || "full")), body = el("div", "pbody"), tools = el("div", "tools");
   const toggle = el("button", "btn subtle", "Table");
@@ -821,7 +867,7 @@ function makePanel(d, p, level, emptyMsg) {
     if (!res.rows.length) return body.replaceChildren(el("div", "empty", emptyMsg || emptyText()));
     toggle.setAttribute("aria-pressed", String(asTable));
     const key = asTable ? "table" : "main";
-    if (!views[key]) views[key] = asTable ? renderTable(res, p) : RENDERERS[p.kind](res, p, prev);
+    if (!views[key]) { views[key] = asTable ? renderTable(res, p) : RENDERERS[p.kind](res, p, prev); addLink(views[key], p.link); }
     body.replaceChildren(views[key]);
   }
   function fail(msg) {
@@ -852,11 +898,16 @@ function makePanel(d, p, level, emptyMsg) {
 
 function loadPanels() {
   const g = ++gen, grid = $("grid"), multi = page.dashboards.length > 1, jobs = [];
+  let sec = "";
   grid.replaceChildren();
   announce("Loading " + page.name);
   for (const d of page.dashboards) {
-    if (multi) grid.append(el("h2", "dash", d.name));
-    for (const p of d.panels) if (!p.hidden) { const P = makePanel(d, p, multi ? "h3" : "h2"); grid.append(P.root); jobs.push(P.load(g)); }
+    if (multi) { grid.append(el("h2", "dash", d.name)); sec = d.name; }
+    for (const p of d.panels) if (!p.hidden) {
+      // A section heading is an h2, so the cards under one are h3; a card above the first heading is an h2 itself.
+      if (p.section && p.section !== sec) { grid.append(el("h2", "dash", p.section)); sec = p.section; }
+      const P = makePanel(d, p, sec ? "h3" : "h2"); grid.append(P.root); jobs.push(P.load(g));
+    }
   }
   Promise.all(jobs).then(() => { if (g === gen) announce("Loaded " + page.name); });
 }
@@ -868,55 +919,110 @@ function field(name, input, used, id) {
   if (!used) { const n = el("span", "note", "not used on this page"); n.id = id + "-note"; input.setAttribute("aria-describedby", n.id); f.append(n); }
   return f;
 }
+// A label beside its control, for the filter bars. A control the page does not use is disabled and says so (tooltip and screen reader).
+function inline(name, input, used, id) {
+  input.id = id; input.disabled = !used;
+  const f = el("div", "ifield", Object.assign(el("label", "", name), { htmlFor: id }), input);
+  if (!used) { const n = el("span", "sr", "Not used on this page"); n.id = id + "-note"; input.title = "Not used on this page"; input.setAttribute("aria-describedby", n.id); f.append(n); }
+  return f;
+}
 function select(n, value, onchange) {
   const s = el("select");
   cfg.vars[n].options.forEach(o => { const op = el("option", "", o.value === "all" ? "All" : o.label); op.value = o.value; s.append(op); });
   s.value = value; s.onchange = () => onchange(s.value);
   return s;
 }
-function buildFilters() {
-  const used = k => pv(k), box = el("div", "filters"), sum = el("div", "summary"), reset = el("a", "", "Reset");
-  const periodOn = periodUsed(), sinceOnly = !pv("start") && pv("since");
-  box.setAttribute("role", "group"); box.setAttribute("aria-label", "Filters"); reset.href = "#/" + encodeURIComponent(page.slug);
-  const text = el("span", "", periodOn ? summaryText() : "");
-  const refresh = () => { text.textContent = periodOn ? summaryText() : ""; apply(); };
-  const per = el("select"), from = el("input"), to = el("input"), msg = el("span", "note msg", "");
-  PERIODS.forEach(([v, l]) => { const o = el("option", "", l); o.value = v; o.disabled = sinceOnly && v === "custom"; per.append(o); });
-  per.value = S.period; from.type = to.type = "date"; from.id = "f-from"; to.id = "f-to";
-  from.disabled = to.disabled = !periodOn; msg.id = "f-dates-msg"; msg.hidden = true;
-  from.setAttribute("aria-describedby", msg.id); to.setAttribute("aria-describedby", msg.id);
-  const f1 = el("div", "field", Object.assign(el("label", "", "From"), { htmlFor: "f-from" }), from);
-  const f2 = el("div", "field", Object.assign(el("label", "", "To"), { htmlFor: "f-to" }), to, msg);
-  const sync = () => { const c = S.period === "custom"; f1.hidden = f2.hidden = !c; if (c) { from.value = S.start; to.value = S.end; to.min = S.start; from.max = S.end; } };
-  per.onchange = () => {
-    S.period = per.value;
-    if (S.period === "custom") { const t = new Date(); S.start = ymd(new Date(t.getFullYear(), t.getMonth(), t.getDate() - 29)); S.end = ymd(t); }
-    msg.hidden = true; sync(); refresh();
+// One button that shows the period and its dates, and a popover with the presets and a custom range. s holds period, start and end and is
+// changed in place; o: { id, onchange(), extra() (more presets, as [value, label]), describe() (the button text), custom (false hides the range) }.
+function rangeControl(s, o) {
+  const det = el("details", "more range"), sum = el("summary", ""), pop = el("div", "pop rangepop"), presets = el("div", "presets");
+  const from = el("input"), to = el("input"), msg = el("span", "note msg", ""), apply = el("button", "btn primary", "Apply");
+  const id = o.id, extra = () => (o.extra ? o.extra() : []);
+  from.type = to.type = "date"; msg.id = id + "-msg"; msg.hidden = true; from.setAttribute("aria-describedby", msg.id); to.setAttribute("aria-describedby", msg.id);
+  apply.type = "button";
+  const describe = () => {
+    const own = o.describe && o.describe();
+    if (own) return own;
+    const r = rangeFor(s, new Date()), name = (PERIODS.find(x => x[0] === s.period) || ["", ""])[1];
+    if (!r) return name || "All time";
+    const n = dayDiff(r.start, r.end) + 1, dates = fmtDay(r.start) + " to " + fmtDay(r.end);
+    return s.period === "custom" ? dates + " (" + n + (n === 1 ? " day)" : " days)") : name + ", " + dates;
   };
-  from.onchange = to.onchange = () => {
+  function paint() {
+    sum.textContent = describe();
+    presets.replaceChildren(...extra().concat(PERIODS.filter(x => x[0] !== "custom")).map(([v, l]) => {
+      const b = el("button", "btn subtle", l); b.type = "button"; b.setAttribute("aria-pressed", String(s.period === v));
+      b.onclick = () => { s.period = v; close(); o.onchange(); };
+      return b;
+    }));
+  }
+  function close() { det.open = false; sum.focus(); paint(); }
+  det.refresh = paint;
+  apply.onclick = () => {
     const a = from.value, b = to.value, good = isDate(a) && isDate(b) && a <= b;
     from.setAttribute("aria-invalid", String(!good)); to.setAttribute("aria-invalid", String(!good));
     msg.hidden = good; msg.textContent = good ? "" : !a || !b ? "Enter both dates." : isDate(a) && isDate(b) ? "From must be on or before To." : "Enter valid dates.";
-    if (good) { S.start = a; S.end = b; to.min = a; from.max = b; refresh(); }
+    if (!good) return;
+    s.period = "custom"; s.start = a; s.end = b; close(); o.onchange();
   };
-  sync();
-  const pf = field("Period", per, periodOn, "f-period");
-  if (sinceOnly) pf.append(el("span", "note", "Custom dates are not used on this page"));
-  box.append(pf, f1, f2);
-  for (const k of ["project", "model"]) if (cfg.vars[k]) box.append(field(cfg.vars[k].label, select(k, S[k], v => { S[k] = v; refresh(); }), used(k), "f-" + k));
-  for (const n of extraNames()) if (used(n)) box.append(field(cfg.vars[n].label, select(n, S.extra[n] ?? cfg.vars[n].default, v => { S.extra[n] = v; refresh(); }), true, "f-" + n));
+  det.addEventListener("toggle", () => {
+    if (!det.open) return;
+    const r = rangeFor(s, new Date()) || rangeFor({ period: "30" }, new Date());
+    from.value = r.start; to.value = r.end; msg.hidden = true; from.removeAttribute("aria-invalid"); to.removeAttribute("aria-invalid");
+  });
+  det.addEventListener("keydown", e => { if (e.key === "Escape" && det.open) { e.stopPropagation(); close(); } });
+  det.addEventListener("focusout", e => { if (e.relatedTarget && !det.contains(e.relatedTarget)) det.open = false; });
+  pop.append(presets);
+  if (o.custom !== false) pop.append(el("div", "rangecustom", el("span", "lbl", "Custom range"), field("From", from, true, id + "-from"), field("To", to, true, id + "-to"), msg, apply));
+  det.append(sum, pop);
+  paint();
+  return det;
+}
+function buildFilters() {
+  const used = k => pv(k), periodOn = periodUsed(), sinceOnly = !pv("start") && pv("since");
+  const bar = el("div", "fbar"), main = el("div", "fbar-main"), chips = el("div", "chips"), inputs = new Map();
+  bar.setAttribute("role", "group"); bar.setAttribute("aria-label", "Filters");
+  const reset = Object.assign(el("a", "btn subtle", "Reset"), { href: "#/" + encodeURIComponent(page.slug) });
+  const defs = [];
+  const chipsPaint = () => {
+    const list = activeFilters(S, defs);
+    chips.replaceChildren(...list.map(c => {
+      const b = el("button", "btn chip", c.name + ": " + c.text + " \u00d7"); b.type = "button";
+      b.setAttribute("aria-label", "Clear " + c.name + ": " + c.text);
+      b.onclick = () => { const d = defs.find(x => x.key === c.key); if (c.key in S && c.key !== "extra") S[c.key] = d.def; else S.extra[c.key] = d.def; inputs.get(c.key).value = d.def; refresh(); };
+      return b;
+    }), ...(list.length || S.period !== DEFAULTS.period ? [reset] : []));
+  };
+  const refresh = () => { rc.refresh && rc.refresh(); chipsPaint(); apply(); };
+  let rc;
+  if (periodOn) {
+    rc = rangeControl(S, { id: "f-range", onchange: refresh, custom: !sinceOnly });
+    main.append(el("div", "ifield", el("span", "lbl", "Period"), rc));
+  } else {
+    rc = el("button", "btn", "All time"); rc.type = "button"; rc.disabled = true; rc.title = "Not used on this page"; rc.setAttribute("aria-label", "Period: not used on this page");
+    main.append(el("div", "ifield", el("span", "lbl", "Period"), rc));
+  }
+  const addVar = (k, name, onset) => {
+    const sel = select(k, k === "project" || k === "model" ? S[k] : S.extra[k] ?? cfg.vars[k].default, v => { onset(v); refresh(); });
+    inputs.set(k, sel); main.append(inline(name, sel, used(k), "f-" + k));
+    defs.push({ key: k, name, def: cfg.vars[k].default ?? "all", used: used(k), label: v => optLabel(k, v) });
+  };
+  for (const k of ["project", "model"]) if (cfg.vars[k]) addVar(k, cfg.vars[k].label, v => { S[k] = v; });
+  for (const n of extraNames()) if (used(n)) addVar(n, cfg.vars[n].label, v => { S.extra[n] = v; });
   const idle = el("select");
   IDLE_OPTIONS.forEach(([v, l]) => { const o = el("option", "", l); o.value = v; idle.append(o); });
   idle.value = S.idle; idle.onchange = () => { S.idle = idle.value; refresh(); };
+  inputs.set("idle", idle);
+  defs.push({ key: "idle", name: "Idle cutoff", def: DEFAULTS.idle, used: used("idle"), label: v => (IDLE_OPTIONS.find(x => x[0] === v) || [0, v])[1] });
   const more = el("details", "more"), pop = el("div", "pop");
   pop.append(field("Idle cutoff", idle, used("idle"), "f-idle"), el("span", "note", "Pauses longer than this are not counted in agent or active time."));
   more.append(el("summary", "", "More"), pop);
   more.addEventListener("keydown", e => { if (e.key === "Escape" && more.open) { more.open = false; more.firstChild.focus(); } });
   more.addEventListener("focusout", e => { if (e.relatedTarget && !more.contains(e.relatedTarget)) more.open = false; });
-  openMore = more;
-  box.append(el("div", "field", el("span", "lbl", " "), more));
-  sum.append(text, reset);
-  return [box, sum];
+  main.append(more, chips);
+  chipsPaint();
+  bar.append(main);
+  return [bar];
 }
 function apply() { history.replaceState(null, "", hashFor(page.slug)); syncLinks(); if (page.reload) page.reload(); else { loadPanels(); if (drawerId) renderDrawer(); } }
 function syncLinks() {
@@ -925,17 +1031,49 @@ function syncLinks() {
   });
 }
 
+// One line under each page title saying what the page answers.
+const PAGE_INFO = {
+  "Overview": "Where tokens and time went, and what your setup loaded and used.",
+  "Explore 3D": "Which pairs of models, tools, skills and work hold the most tokens and time.",
+  "Models": "Which models use the tokens, and how much of that is cache.",
+  "Projects": "Which projects use the tokens and the time.",
+  "Work": "What kind of work the agent did, step by step.",
+  "Tools and skills": "What was loaded, what was used, and what was never touched.",
+  "Setups": "How your instructions, skills and servers changed, and what a session costs to start.",
+  "Sessions": "Every session, newest first. Open one for its turns and tools.",
+  "Compare": "Two periods side by side, with the difference.",
+  "SQL": "Ask your own questions of the data. Read only.",
+};
+// 16 px line icons, one path each, drawn in the text color. The last entry is the fallback for a page of your own.
+const ICONS = {
+  "Overview": "M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z",
+  "Explore 3D": "M8 1.5l6 3.2v6.6l-6 3.2-6-3.2V4.7zM2 4.7l6 3.3 6-3.3M8 8v6.5",
+  "Models": "M4 4h8v8H4zM6.5 1.5v2.5M9.5 1.5v2.5M6.5 12v2.5M9.5 12v2.5M1.5 6.5H4M1.5 9.5H4M12 6.5h2.5M12 9.5h2.5",
+  "Projects": "M1.5 4.5h4l1.5 1.5h7.5v7h-13z",
+  "Work": "M2 13.5V8M6 13.5V3M10 13.5V6M14 13.5V9.5",
+  "Tools and skills": "M10.5 2.5a3.5 3.5 0 0 0-3.2 4.8L2 12.6 3.4 14l5.3-5.3a3.5 3.5 0 0 0 4.8-3.2l-2 2-1.8-.5-.5-1.8z",
+  "Setups": "M2 4.5h12M2 8h12M2 11.5h12M5 3v3M10.5 6.5v3M7 10v3",
+  "Sessions": "M5 3.5h9M5 8h9M5 12.5h9M2 3.5h.5M2 8h.5M2 12.5h.5",
+  "Compare": "M2 2.5h5v11H2zM9 2.5h5v11H9z",
+  "SQL": "M2 3h12v10H2zM4.5 6l2 2-2 2M8 10.5h3.5",
+  "": "M3 3h10v10H3z",
+};
+const NAV_ICON = (name) => { const s = sv("svg", { viewBox: "0 0 16 16", width: "16", height: "16", "aria-hidden": "true", focusable: "false" }, sv("path", { d: ICONS[name] || ICONS[""] })); s.classList.add("ico"); return s; };
 function buildSide() {
-  const mk = (name, sl) => { const a = el("a", "", name); a.dataset.slug = sl; a.href = "#/" + encodeURIComponent(sl); return a; };
-  pages.forEach(p => $("side").append(mk(p.name, p.slug)));
-  $("side").append(mk("Explore 3D", "explore-3d"));
-  $("side").append(el("div", "divider", mk("SQL", "sql")));
+  const slugOf = n => n === "Explore 3D" ? "explore-3d" : n === "SQL" ? "sql" : (pages.find(p => p.name === n) || {}).slug;
+  const mk = n => { const sl = slugOf(n), a = el("a", "", NAV_ICON(n), el("span", "", n)); a.dataset.slug = sl; a.href = "#/" + encodeURIComponent(sl); return a; };
+  navGroups([...pages.map(p => p.name), "Explore 3D", "SQL"]).forEach((g, i) => {
+    const list = el("ul", "navlist", ...g.items.map(n => el("li", "", mk(n))));
+    const box = el("div", "navgroup", ...(g.heading ? [Object.assign(el("div", "navhead", g.heading), { id: "nav-" + i })] : []), list);
+    if (g.heading) list.setAttribute("aria-labelledby", "nav-" + i);
+    $("side").append(box);
+  });
 }
 const setCurrent = sl => document.querySelectorAll("#side a").forEach(a => a.dataset.slug === sl ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
 
 function showView(title, ...kids) {
   const h = el("h1", "", title); h.tabIndex = -1;
-  $("view").replaceChildren(h, ...kids);
+  $("view").replaceChildren(h, el("p", "pinfo", PAGE_INFO[title] || ""), ...kids);
   document.title = title + " - Tracker";
   return h;
 }
@@ -993,11 +1131,9 @@ function showExplore3d(q) {
     const resetCam = el("button", "btn", "Reset view"); resetCam.type = "button";
   const tblBtn = el("button", "btn", "Table"); tblBtn.type = "button"; tblBtn.setAttribute("aria-pressed", "false");
 
-  const bar = el("div", "e3d-bar",
-    field("X axis", xSel, true, "e3d-x"), field("Y axis", ySel, true, "e3d-y"),
-    el("div", "field", el("span", "lbl", " "), swapBtn),
-    field("Per axis", limSel, true, "e3d-lim"),
-    el("div", "field", el("span", "lbl", "View"), el("div", "pctrl", modeBtn, zoomIn, zoomOut, resetCam, tblBtn)));
+  tblBtn.classList.add("push");
+  const bar = el("div", "e3d-bar", inline("X axis", xSel, true, "e3d-x"), inline("Y axis", ySel, true, "e3d-y"), swapBtn, inline("Per axis", limSel, true, "e3d-lim"), tblBtn);
+  const tools = el("div", "e3d-tools", el("div", "seg", modeBtn, zoomIn, zoomOut), resetCam);
 
   const stage = el("div", "e3d-stage");
   const canvas = el("canvas", "e3d-canvas"); canvas.tabIndex = 0; canvas.setAttribute("role", "img"); canvas.setAttribute("aria-label", "3D token chart, loading");
@@ -1018,7 +1154,7 @@ function showExplore3d(q) {
     views.append(b); return [key, b];
   });
   const markView = () => { const k = viewAt(yaw, pitch); viewBtns.forEach(([key, b]) => b.setAttribute("aria-pressed", String(key === k))); };
-  stage.append(canvas, views, tipBox, tblWrap, foot, hint);
+  stage.append(canvas, views, tipBox, tblWrap, tools, foot, hint);
 
   const e3dHash = () => {
     const base = hashFor("explore-3d"), [p, qs] = base.split("?");
@@ -1359,7 +1495,7 @@ function showExplore3d(q) {
   canvas.ondblclick = resetView;
   tblBtn.onclick = () => {
     asTable = !asTable; tblBtn.setAttribute("aria-pressed", String(asTable));
-    canvas.hidden = asTable; views.hidden = asTable; tblWrap.hidden = !asTable; tipBox.hidden = true;
+    canvas.hidden = asTable; views.hidden = asTable; tools.hidden = asTable; tblWrap.hidden = !asTable; tipBox.hidden = true;
     if (asTable) renderTableView(); else draw();
   };
 
@@ -1502,7 +1638,7 @@ function loadCompare() {
       project: s.project, model: s.model, setup: s.setup, idle: S.idle });
   };
   const jobs = dash.panels.filter(p => !p.hidden).map(p => {
-    const sec = el("section", "panel w-full"), body = el("div", "pbody");
+    const sec = el("section", "panel w-" + (p.width || "full")), body = el("div", "pbody");
     sec.append(el("div", "phead", el("div", "ptitle", el("h2", "", p.title), ...(p.help ? [el("p", "help", p.help)] : []))), body);
     grid.append(sec); body.replaceChildren(skeleton("table"));
     const run = async () => {
@@ -1535,24 +1671,19 @@ function showCompare(q) {
   function refresh(reload) {
     S.period = C.b.period; S.start = C.b.start; S.end = C.b.end; S.project = C.b.project; S.model = C.b.model;
     history.replaceState(null, "", compareHash()); syncLinks();
-    document.querySelectorAll("#cmp-a-period option").forEach(o => { if (o.value === "previous") o.textContent = prevLabelText(); });
+    rcs.forEach(f => f && f());
     ranges(); if (reload) loadCompare();
   }
+  const rcs = [];
   function side(tag, key) {
-    const s = C[key], id = "cmp-" + key, row = el("div", "cmp-row"), per = el("select"), from = el("input"), to = el("input");
-    (key === "a" ? [["previous", prevLabelText()]] : []).concat(PERIODS).forEach(([v, l]) => { const o = el("option", "", l); o.value = v; per.append(o); });
-    per.value = s.period; from.type = to.type = "date"; from.value = s.start; to.value = s.end;
-    const f1 = field("From", from, true, id + "-from"), f2 = field("To", to, true, id + "-to");
-    const sync = () => { f1.hidden = f2.hidden = s.period !== "custom"; };
-    per.onchange = () => {
-      s.period = per.value;
-      if (s.period === "custom" && !(isDate(s.start) && isDate(s.end))) { const t = new Date(); s.start = ymd(new Date(t.getFullYear(), t.getMonth(), t.getDate() - 29)); s.end = ymd(t); from.value = s.start; to.value = s.end; }
-      sync(); refresh(true);
-    };
-    from.onchange = to.onchange = () => { if (isDate(from.value) && isDate(to.value) && from.value <= to.value) { s.start = from.value; s.end = to.value; refresh(true); } };
-    sync();
-    row.append(Object.assign(el("strong", "cmp-tag", tag), { title: key === "a" ? "Side A" : "Side B" }), field("Period", per, true, id + "-period"), f1, f2);
-    SIDE_KEYS.forEach(k => row.append(field(cfg.vars[k].label, select(k, s[k], v => { s[k] = v; refresh(true); }), true, id + "-" + k)));
+    const s = C[key], id = "cmp-" + key, row = el("div", "fbar-main");
+    const rc = rangeControl(s, { id, onchange: () => refresh(true),
+      extra: key === "a" ? () => [["previous", prevLabelText()]] : null,
+      describe: () => { const r = sideRange(s, key === "a" ? C.b : C.a); return s.period === "previous" ? prevLabelText() + (r ? ", " + fmtDay(r.start) + " to " + fmtDay(r.end) : "") : null; } });
+    // describe returns null for a normal period, so fall back to the default text.
+    const base = rc.refresh; rcs.push(base);
+    row.append(Object.assign(el("strong", "cmp-tag", tag), { title: key === "a" ? "Side A" : "Side B" }), el("div", "ifield", el("span", "lbl", "Period"), rc));
+    SIDE_KEYS.forEach(k => row.append(inline(cfg.vars[k].label, select(k, s[k], v => { s[k] = v; refresh(true); }), true, id + "-" + k)));
     rows.push(row);
   }
   side("A", "a"); side("B", "b");
@@ -1562,9 +1693,9 @@ function showCompare(q) {
   pop.append(field("Idle cutoff", idle, true, "f-idle"), el("span", "note", "Pauses longer than this are not counted in agent or active time. It applies to both sides."));
   more.append(el("summary", "", "More"), pop);
   more.addEventListener("keydown", e => { if (e.key === "Escape" && more.open) { more.open = false; more.firstChild.focus(); } });
-  openMore = more;
-  const bar = el("div", "filters"); bar.setAttribute("role", "group"); bar.setAttribute("aria-label", "Filters");
-  bar.append(el("div", "", ...rows), el("div", "field", el("span", "lbl", " "), more));
+  rows[0].append(more);
+  const bar = el("div", "fbar cmp"); bar.setAttribute("role", "group"); bar.setAttribute("aria-label", "Filters");
+  bar.append(...rows);
   h.before(bar, notes);
   refresh(false); loadCompare();
   return h;
@@ -1696,7 +1827,7 @@ fetch("/api/dashboards").then(r => r.json()).then(c => {
 
 addEventListener("hashchange", () => { if (!cfg) return; if (sessionOnlyChange()) syncDrawer(); else route(true); });
 $("skip").addEventListener("click", e => { e.preventDefault(); $("main").focus(); });
-document.addEventListener("click", e => { if (openMore && openMore.open && !openMore.contains(e.target)) openMore.open = false; });
+document.addEventListener("click", e => document.querySelectorAll("details.more[open]").forEach(d => { if (!d.contains(e.target)) d.open = false; }));
 const tip = $("tip");
 function showTip(t) {
   tip.textContent = t.getAttribute("data-help"); tip.hidden = false;

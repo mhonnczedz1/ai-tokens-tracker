@@ -75,14 +75,19 @@ try:
     def dash(name, extra="", panel_extra=""):
         return '[[dashboards]]\nname = "%s"\n%s[[dashboards.panels]]\ntitle = "P"\nsql = "SELECT 1 AS one"\n%s\n' % (name, extra, panel_extra)
 
+    old_cfg = user(dash("Old"))
     bad = user(dash("W", panel_extra='width = "huge"') + dash("B", panel_extra="big = 0") + dash("C", panel_extra='pct = "x"')
-               + dash("H", panel_extra='hidden = "yes"') + dash("D", panel_extra='delta = 1') + dash("Pg", extra='page = ""\n')
-               + dash("Ok", extra='page = "Mine"\nhidden = true\n', panel_extra='width = "third"\nhelp = "x"\nbig = 2\ndelta = true\npct = ["one"]'))
+               + dash("S", panel_extra='section = 3') + dash("L", panel_extra='link = true') + dash("H", panel_extra='hidden = "yes"') + dash("D", panel_extra='delta = 1') + dash("Pg", extra='page = ""\n')
+               + dash("Ok", extra='page = "Mine"\nhidden = true\n', panel_extra='width = "third"\nhelp = "x"\nbig = 2\ndelta = true\npct = ["one"]\nsection = "Tokens"\nlink = "Models"'))
     msgs = " | ".join(bad["errors"])
     check("bad fields are rejected with dashboard and panel names", all(m in msgs for m in (
         'dashboard "W" panel "P": width', 'dashboard "B" panel "P": big', 'dashboard "C" panel "P": pct',
-        'dashboard "H" panel "P": hidden', 'dashboard "D" panel "P": delta', 'dashboard "Pg": page')), msgs)
-    check("good new fields are accepted", "Ok" in [d["name"] for d in bad["dashboards"]] and len(bad["errors"]) == 6, bad["errors"])
+        'dashboard "H" panel "P": hidden', 'dashboard "D" panel "P": delta', 'dashboard "Pg": page',
+        'dashboard "S" panel "P": section must be text', 'dashboard "L" panel "P": link must be text')), msgs)
+    check("good new fields are accepted", "Ok" in [d["name"] for d in bad["dashboards"]] and len(bad["errors"]) == 8, bad["errors"])
+    okp = next(x for x in serve.describe(db, bad)["dashboards"] if x["name"] == "Ok")["panels"][0]
+    check("describe passes section and link on, and defaults them to empty", okp["section"] == "Tokens" and okp["link"] == "Models"
+          and next(x for x in serve.describe(db, old_cfg)["dashboards"] if x["name"] == "Old")["panels"][0]["section"] == "", okp)
 
     old = user(dash("Old"))
     d = next(x for x in serve.describe(db, old)["dashboards"] if x["name"] == "Old")
@@ -274,6 +279,23 @@ for (const dark of [false, true]) {
   // Light mode runs light to dark and dark mode dark to light, so the top cell always stands out from the surface.
   eq("heat scale is monotonic in brightness (dark=" + dark + ")", ts.every((c, i) => i === 0 || (dark ? lum(c) > lum(ts[i - 1]) : lum(c) < lum(ts[i - 1]))), true);
 }
+const SHIPPED = ["Overview", "Work", "Projects", "Models", "Tools and skills", "Setups", "Sessions", "Compare", "Explore 3D", "SQL"];
+eq("navGroups: the shipped pages in the planned order, SQL last", navGroups(SHIPPED).map(g => [g.heading, g.items]),
+  [[null, ["Overview", "Explore 3D"]], ["Usage", ["Models", "Projects", "Work"]], ["Setup", ["Tools and skills", "Setups"]], ["Investigate", ["Sessions", "Compare"]], ["Query", ["SQL"]]]);
+eq("navGroups: the order does not depend on the order given", navGroups(SHIPPED.slice().reverse()).map(g => g.items), navGroups(SHIPPED).map(g => g.items));
+eq("navGroups: a page of your own goes under Your pages, before SQL, in the order given", navGroups([...SHIPPED, "UI demo", "Another"]).map(g => g.heading).slice(-2), ["Your pages", "Query"]);
+eq("navGroups: your pages keep their given order", navGroups([...SHIPPED, "UI demo", "Another"]).find(g => g.heading === "Your pages").items, ["UI demo", "Another"]);
+eq("navGroups: a missing page is skipped and no heading is left empty", navGroups(["Overview", "Compare"]).map(g => [g.heading, g.items]), [[null, ["Overview"]], ["Investigate", ["Compare"]]]);
+eq("navGroups: no pages gives no groups; SQL alone is the Query group", [navGroups([]).length, navGroups(["SQL"]).map(g => g.heading)], [0, ["Query"]]);
+eq("navGroups: every page appears exactly once", navGroups([...SHIPPED, "X"]).flatMap(g => g.items).sort(), [...SHIPPED, "X"].sort());
+const FD = (used = {}) => [{ key: "project", name: "Project", def: "all", used: used.project ?? true, label: v => v }, { key: "model", name: "Model", def: "all", used: used.model ?? true, label: v => v.toUpperCase() },
+  { key: "setup", name: "Setup", def: "all", used: true, label: v => "setup " + v }, { key: "idle", name: "Idle cutoff", def: "300", used: used.idle ?? true, label: v => v + " s" }];
+const AS = (o) => Object.assign({ period: "30", project: "all", model: "all", idle: "300", extra: {} }, o);
+eq("activeFilters: the defaults give no chips, and the period never does", [activeFilters(AS(), FD()).length, activeFilters(AS({ period: "7" }), FD()).length, activeFilters(AS({ period: "custom", start: "2026-01-01", end: "2026-01-09" }), FD()).length], [0, 0, 0]);
+eq("activeFilters: a changed filter is a chip with its name and label", activeFilters(AS({ project: "demo", model: "x" }), FD()), [{ key: "project", name: "Project", text: "demo" }, { key: "model", name: "Model", text: "X" }]);
+eq("activeFilters: a filter the page does not use is not a chip", activeFilters(AS({ project: "demo", model: "x" }), FD({ project: false })).map(c => c.key), ["model"]);
+eq("activeFilters: idle and extra variables count, in the order given", activeFilters(AS({ idle: "900", extra: { setup: "s1" } }), FD()).map(c => [c.key, c.text]), [["setup", "setup s1"], ["idle", "900 s"]]);
+eq("activeFilters: a changed filter set back to its default is gone", activeFilters(AS({ extra: { setup: "all" } }), FD()).length, 0);
 const mw = t => t.length * 6;
 eq("fitLabel keeps a name that fits, cuts one that does not, and keeps at least a character", [fitLabel("Planning", 100, mw), fitLabel("Discovery & Context", 100, mw), fitLabel("Discovery & Context", 1, mw), fitLabel("x", 1, mw)], ["Planning", "Discovery & C...", "D...", "x"]);
 eq("a cut is never longer than the name, and fitLabel never exceeds the room except at its one-character floor", [fitLabel("ab", 1, mw), fitLabel("abc", 1, mw)], ["ab", "abc"]);
@@ -284,7 +306,7 @@ eq("nudgeLabel keeps a free spot, and pushes outward (never up or down) when tou
   nudgeLabel([], nb, 1).x, nudgeLabel([blk(60)], nb, 1).x, nudgeLabel([blk(140)], nb, -1).x, nudgeLabel([blk(60)], nb, 1).y], [100, 108, 84, 0]);
 eq("nudgeLabel gives up when nothing within reach is free, and never moves a label with no direction", [
   nudgeLabel([blk(60), blk(100), blk(140)], nb, 1), nudgeLabel([blk(120)], nb, 0)], [null, null]);
-eq("nudgeLabel treats a box on the next line as free, and a box one pixel too close as touching", [nudgeLabel([blk(100, 13)], nb, 1).x, nudgeLabel([blk(100, 12)], nb, 1)], [100, null]);
+eq("nudgeLabel treats a box on the next line as free, and a box one pixel too close as touching (pushed past it)", [nudgeLabel([blk(100, 13)], nb, 1).x, nudgeLabel([blk(100, 12)], nb, 1).x], [100, 148]);
 eq("edgeOn: an axis running toward or away from the camera, and not a normal one", [edgeOn([0, 0], [0, 10], 67), edgeOn([0, 0], [50, 20], 67), edgeOn([0, 0], [8, 9], 20)], [true, false, false]);
 eq("every named view is found at its own angle, and only there", E3D_VIEWS.map(v => viewAt(v[2], v[3])), E3D_VIEWS.map(v => v[0]));
 eq("a view is found after a full turn either way, and not when off by a bit", [viewAt(Math.PI / 2 + 4 * Math.PI, 0.15), viewAt(-Math.PI, 0.15), viewAt(0.2, 0.15), viewAt(0, 0.4)], ["right", "back", "", ""]);
@@ -374,6 +396,11 @@ eq("no NaN anywhere", [fmtNum(NaN), fmtNum(Infinity), fmtDur(NaN), fmtChg(NaN, 1
           any(sel == ".grid" and "gap: var(--gap-card)" in body and "align-items: stretch" in body for sel, body in outside) and any(".pfoot" in sel for sel, _ in outside))
     # UR-1.5: headings and focus.
     h = {sel: body for sel, body in outside}
+    check("UR-2.2: every shipped page has an icon and a one-line note, and there is a fallback icon",
+          all(('"%s":' % n) in html.split("const ICONS")[1].split("};")[0] and ('"%s":' % n) in html.split("const PAGE_INFO")[1].split("};")[0]
+              for n in sorted({d.get("page", d["name"]) for d in cfg["dashboards"] if not d.get("hidden")} | {"Explore 3D", "SQL"})) and '"": "M' in html)
+    check("the More popover opens leftwards from its button, so it never widens the page (Compare put it past the right edge)",
+          any(sel == ".more:not(.range) > .pop" and "right: 0" in body for sel, body in outside))
     check("UR-1.5: page, section and card headings use their role sizes",
           "var(--fs-page)" in h.get("h1", "") and "var(--fs-section)" in h.get("h2", h.get("h2, h3", "")) or "var(--fs-section)" in h.get("h2, h3", ""), h.get("h1"))
     nonring = [sel for sel, body in outside if re.search(r"outline:\s*none", body) and 'tabindex="-1"' not in sel]
