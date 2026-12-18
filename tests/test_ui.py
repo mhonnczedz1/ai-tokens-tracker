@@ -339,8 +339,46 @@ eq("no NaN anywhere", [fmtNum(NaN), fmtNum(Infinity), fmtDur(NaN), fmtChg(NaN, 1
         check("%s: series 1 and 8 differ in lightness (color-vision safe)" % name, ratio(c["--series-1"], c["--series-8"]) >= 1.5, ratio(c["--series-1"], c["--series-8"]))
     check("prefers-reduced-motion is respected", "prefers-reduced-motion: reduce" in css and "transition: none" in css)
     check("focus ring is 2 px accent with a 2 px offset", re.search(r":focus-visible \{[^}]*outline: 2px solid var\(--accent\)[^}]*outline-offset: 2px", css) is not None)
-    check("type sizes stay on the scale and weights are 400 or 600", set(re.findall(r"font-size: (\d+)px", css)) <= {"12", "13", "14", "16", "20", "28"}
-          and set(re.findall(r"font-weight: (\d+)", css)) <= {"400", "600"}, set(re.findall(r"font-size: (\d+)px", css)))
+    # UR-1: the design system. Rules are parsed without media-query wrappers: every "selector { body }" pair counts.
+    rules = [(m.group(1).strip(), m.group(2)) for m in re.finditer(r"([^{}@]+)\{([^{}]*)\}", css.split("<style>", 1)[1])]
+    root_body = rules[0][1] if rules and rules[0][0] == ":root" else ""
+    tokens = dict(re.findall(r"(--[\w-]+):\s*([^;]+);", root_body))
+    outside = [(sel, body) for sel, body in rules if sel != ":root"]
+    fs_tokens = {k: v for k, v in tokens.items() if k.startswith("--fs-")}
+    check("UR-1.1: type tokens are on {12,13,14,18,24,28} and each role exists",
+          {v.strip() for v in fs_tokens.values()} <= {"12px", "13px", "14px", "18px", "24px", "28px"}
+          and {"--fs-page", "--fs-section", "--fs-card", "--fs-body", "--fs-label", "--fs-small", "--fs-number"} <= set(fs_tokens), fs_tokens)
+    raw_fs = [sel for sel, body in outside if re.search(r"font-size:\s*\d", body)]
+    check("UR-1.1: no raw font-size outside :root (shorthand `font:` sizes included)", not raw_fs and not any(re.search(r"font:[^;]*\d+px", body) for _, body in outside), raw_fs)
+    check("UR-1.1: font weights are 400 or 600", set(re.findall(r"font-weight: (\d+)", css)) <= {"400", "600"}, set(re.findall(r"font-weight: (\d+)", css)))
+    sp = {"--sp-%d" % i: v for i, v in enumerate(("4px", "8px", "12px", "16px", "24px", "32px", "48px"), 1)}
+    check("UR-1.1: spacing tokens are 4, 8, 12, 16, 24, 32, 48", all(tokens.get(k, "").strip() == v for k, v in sp.items()), tokens)
+    space_ok = re.compile(r"^(0|auto|var\(--(sp-[1-7]|control-px|field-px|gap-card)\))$")
+    bad_space = []
+    for sel, body in outside:
+        for prop, val in re.findall(r"(?<![\w-])((?:padding|margin|gap|row-gap|column-gap)(?:-(?:top|right|bottom|left))?):\s*([^;]+)", body):
+            if not all(space_ok.match(t) for t in val.split()):
+                bad_space.append((sel, prop, val.strip()))
+    check("UR-1.1: padding, margin and gap values are 0, auto, or spacing tokens", not bad_space, bad_space[:6])
+    # UR-1.2: one rule sets the control height.
+    ctl = ("select", "input", ".btn", "summary")
+    shared = [sel for sel, body in outside if re.search(r"(?<![\w-])height: var\(--control-h\)", body)]
+    check("UR-1.2: one shared rule gives controls the control height", len([x for x in shared if all(c in x for c in ctl)]) == 1 and not any("textarea" in x for x in shared), shared)
+    stray = [sel for sel, body in outside if not any(c in sel for c in ("select, input",)) and sel not in shared and re.search(r"(?:^|[\s,>])(?:select|input|summary|\.btn)(?=[\s,.:\[{]|$)", sel) and re.search(r"(?<![\w-])(?:min-|max-)?height:", body)]
+    check("UR-1.2: only the shared rule sets a control height", not stray, stray)
+    check("UR-1.2: button variants and states exist (subtle, icon, seg, primary, pressed, disabled)",
+          all(x in css for x in (".btn.subtle", ".btn.icon", ".seg", ".btn.primary", '[aria-pressed="true"]', ":disabled")))
+    # UR-1.3 / UR-1.4: cards.
+    check("UR-1.3: a table inside a card has no border of its own (no double border)", any(sel == ".panel .wrap" and re.search(r"border:\s*0", body) for sel, body in outside))
+    check("UR-1.3: the grid uses the card gap and stretches rows, and cards have a footer",
+          any(sel == ".grid" and "gap: var(--gap-card)" in body and "align-items: stretch" in body for sel, body in outside) and any(".pfoot" in sel for sel, _ in outside))
+    # UR-1.5: headings and focus.
+    h = {sel: body for sel, body in outside}
+    check("UR-1.5: page, section and card headings use their role sizes",
+          "var(--fs-page)" in h.get("h1", "") and "var(--fs-section)" in h.get("h2", h.get("h2, h3", "")) or "var(--fs-section)" in h.get("h2, h3", ""), h.get("h1"))
+    nonring = [sel for sel, body in outside if re.search(r"outline:\s*none", body) and 'tabindex="-1"' not in sel]
+    check("UR-1.5: only tabindex -1 targets drop the focus outline", not nonring, nonring)
+    check("UR-1.5: the page title drops the outline when focused by navigation", any(sel.startswith('h1[tabindex="-1"]') and ":focus-visible" in sel and "outline: none" in body for sel, body in outside))
     check("no web fonts, gradients, or animation", not re.search(r"@font-face|gradient|@keyframes", css))
     check("good and bad colors are not used on data (errors only in message styles)",
           not re.search(r"(?<!state-)(?:#d70015|green|red)\b", css))
@@ -566,7 +604,7 @@ eq("no NaN anywhere", [fmtNum(NaN), fmtNum(Infinity), fmtDur(NaN), fmtChg(NaN, 1
 
     # UI-2.2 stat delta
     check("UI-2.2: tiles carry the previous period, the All time note, and the time key line",
-          all(x in html for x in ('"Previous "', "No previous period for All time", "previousRange(rng)", 'el("p", "key"')))
+          all(x in html for x in ('"Previous "', "No previous period for All time", "previousRange(rng)", 'el("span", "note", terms.map')))
     check("UI-2.2: no arrows or red and green in the delta text or styles",
           not re.search("[\u2191\u2193\u25b2\u25bc\u2197\u2198]", html) and not re.search(r"\.(prev|chg|key)\b[^{]*\{[^}]*(red|green)", html))
     # UI-2.1 Overview panels

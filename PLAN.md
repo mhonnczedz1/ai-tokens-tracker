@@ -980,6 +980,222 @@ The shipped panels show one dimension at a time. Explore 3D lets the user pick a
 
   Then the phase review and a commit.
 
+### Phase 7: UI reorganization
+Status: in progress on branch `tracker-ui-layout`. This section is the live tracker.
+
+#### Intent and why
+Pages read as flat grids with drifting sizes. Each page now leads with key figures, then what changed, then detail, with links between pages, on one design system. Tokens and "loaded and used" come first, time second. Phase 6 anti-goals stand: facts only, no "keep" or "remove" hints.
+
+#### Decisions
+- User: consistency system plus new page arrangement (palettes, fonts, chart look kept); sticky compact filter bar with one date-range control and an active-filter summary; grouped sidebar with icons, Explore 3D under Overview.
+- [mine] Overrides of Phase 6:
+  - sidebar icons (Phase 6 said "No icons")
+  - type sizes: 20 dropped, 18 and 24 added
+  - card gap: 16 instead of 24
+- [mine] New optional panel fields, display only: `section` (text) and `link` (a page name).
+- [mine] Columns ending in `_share` show as a percent.
+- [mine] Overview switches to the step classification:
+  - the new `Overview/Work groups` panel
+  - `Overview/Work types` is hidden
+- [mine] `Activities/Session start overhead (estimate)` is copied to Setups; the original is hidden.
+- [mine] Existing panel ids stay. New panels add ids. Columns are only added.
+
+#### Design system
+| Token | Value | Use |
+|---|---|---|
+| `--sp-1` to `--sp-7` | 4, 8, 12, 16, 24, 32, 48 px | all padding, margin, gap |
+| `--control-h` | 32px | buttons, selects, inputs, date fields, summaries, chips |
+| `--control-px` / `--field-px` | 12 / 8 px | side padding: buttons / fields |
+| `--radius-sm` / `--radius` | 6 / 8 px | controls, chips, tooltips / cards, popovers |
+| `--gap-card` | 16px | grid gap; sections 32px apart |
+| `--bar-h` | 56px | sticky bar, `scroll-margin-top` |
+
+| Role | Token | px / weight |
+|---|---|---|
+| page title (h1) | `--fs-page` | 24 / 600 |
+| section title (h2; 32 above, 12 below) | `--fs-section` | 18 / 600 |
+| card title | `--fs-card` | 14 / 600 |
+| body, page description (muted) | `--fs-body` | 14 / 400 |
+| label: fields, tables, legend, tiles, buttons | `--fs-label` | 13 / 400 |
+| small: help, notes, axis, sidebar headings (600, caps) | `--fs-small` | 12 / 400 |
+| number (tiles) | `--fs-number` | 28 / 600 |
+
+Card (`.panel`: surface, 1px border, `--radius`, padding 16, flex column, gap 12):
+- Header: 32 high. Title plus one action slot (the Table toggle on chart kinds). The help line goes under the title.
+- Body: grows. Tables in a card have no outer border (row dividers and sticky header only), which fixes the double border.
+- Footer: only when it has content, pinned to the bottom. "Show all" and notes on the left; "Copy table" and "Open <page>" on the right.
+- Stat: borderless cells with 1px dividers, one column per big tile (two under 560px, container query); with `delta`, every tile reserves the previous-period lines.
+
+Buttons (13px, 32 high):
+- default `.btn`: surface, `--control-border`
+- primary: accent fill (Run, Apply)
+- subtle: no border, muted text (Table, Copy table, Show all, Open, chips, Reset)
+- icon: subtle, 32 x 32, with an `aria-label`
+- `.seg`: joined buttons (Explore 3D views, drag mode)
+
+States:
+- hover: `--surface-2`
+- focus ring: unchanged
+- pressed: accent text and border (default); accent text on `--surface-2` (subtle); accent fill (`.seg`)
+- disabled: muted text on `--surface-2`, never opacity
+
+Fields: 32 high, padding 0 8, 6px radius, selects 160 to 240px; the date field's inner padding is removed. Bars use inline labels; popovers and SQL keep stacked ones. Exempt from the height rule (inline text): legend items, sort buttons, `.linklike`, `.term`.
+
+Grid: 6 columns (full 6, half 3, third 2), today's breakpoints. Rows stretch, so cards in a row share a height. Legends use `minmax(176px, 1fr)` grid columns. Charts stay 220px.
+
+Screenshot problems and their fixes:
+- Filter bar baseline: the date fields are taller and sit under higher labels (`align-items: flex-end`). Fix: one control height and inline labels (UR-1.2, UR-2.4).
+- Title outline: the focus rule (UR-1.5).
+- Weak hierarchy: 24 / 18 / 14 type roles (UR-1.5).
+- Double borders, uneven card heights, ragged legends, heavy Table button: card anatomy, the row rule, the legend grid, the subtle variant (UR-1.3, UR-1.4).
+- Mixed control sizes: the shared control rule plus the audits (UR-1.2, UR-5.1).
+
+#### Shell
+- Sidebar order:
+  - Overview
+  - Explore 3D
+  - USAGE: Models, Projects, Work
+  - SETUP: Tools and skills, Setups
+  - INVESTIGATE: Sessions, Compare
+  - YOUR PAGES (only when the user has added pages)
+  - QUERY: SQL
+- Why: Usage answers where tokens go, ordered by how far each choice moves them; Setup answers what is loaded and used.
+- Items: 32 high, 16px icon from one `ICONS` map of SVG paths (`aria-hidden`); each group is a list labeled by its heading; under 900px, today's top bar with headings visually hidden.
+- Filter bar: one row, sticky, `--bg` background with a bottom border, below the drawer. Layout: `[Last 30 days, Nov 19 to Dec 18 v] Project [All v] Model [All v] [More v] ... [Project: demo x] Reset`.
+  - Range control: a `details` popover like More (Esc and focus-out close it, focus returns) with presets (Last 7, 30, 90 days, All time) and Custom (From, To, Apply); same `period`, `start`, `end` keys.
+  - Chips: one per non-default filter, x resets it; never the period.
+  - Unused filters: disabled, note as tooltip plus screen-reader text.
+  - Compare: same bar, rows A and B, `a.*` and `b.*` keys unchanged.
+  - Wraps under 1100px; not sticky under 900px.
+- Page header: the h1, then one muted line saying what the page answers (`PAGE_INFO`).
+- Focus: navigation still moves focus to the h1. `h1[tabindex="-1"]:focus-visible { outline: none }` removes the stray outline; the global ring stays.
+- Headings: `section` (or, on multi-dashboard pages, the dashboard name) draws an h2; cards are then h3, else h2. `link` adds "Open <page>" to the footer, keeping the filters.
+
+#### Pages
+**Overview** (where tokens and time went, what the setup loaded and used):
+1. `Totals` (full, big 5, delta). Tiles: Tokens, Agent time, Active time, Sessions, Prompts. Footer: "Compare with previous period".
+2. Section "Tokens":
+   - `Tokens per day` and new `Token mix` (half each).
+   - `Models` and `Projects` (half each). Both gain `tokens`, with percents on tokens and agent time.
+3. Section "Time and work": `Time per day` and new `Work groups` (half each).
+4. Section "Loaded and used":
+   - New `Setup use` (stat) and new `Loaded but not used` (bar), half each.
+   - `Skills`, `MCP servers`, `Tools` (third each).
+
+Links: Models, Projects, Sessions, Work, Tools and skills.
+
+| New panel | Columns | Reads |
+|---|---|---|
+| Overview/Token mix | kind, tokens | `{sessions}` |
+| Overview/Work groups | grp_name, agent_s, tokens, steps | `Activities/Share by group` SQL |
+| Overview/Setup use | skills_loaded, skills_used, mcp_servers_loaded, mcp_servers_used | setup_items, skill_uses_shown, tool_calls |
+| Overview/Loaded but not used | item ("skill: x"), sessions_loaded | same |
+| Models/Tokens per day by model | day_local, model, tokens | `{filter}`, messages |
+| Projects/Tokens per day by project | day_local, project, tokens | `{sessions}`, no `:model` (its dashboard has none) |
+| Setups/Instruction files | file, sessions_loaded, chars, est_tokens (chars / 4) | setup_items, context_items |
+
+Each uses every variable its dashboard shows; "used" follows the Loaded vs used rule; per-day panels use the session start day.
+
+Other pages:
+- **Explore 3D**: which dimension pairs hold the tokens and time.
+  - Toolbar: X, Y, Per axis, Swap, Table.
+  - Stage: a segmented view picker. Footer: drag mode, zoom, reset, legend, hint.
+- **Models**: `Share by main model` and `Tokens per day by model` (half each). `By model` (full) gains `cache_read_share`, which is cache read / (input + cache read + cache write).
+- **Projects**: `Share by project` and `Tokens per day by project` (half each), then `By project` (full).
+- **Work**:
+  - Activities share and per-day chart (half each), then `Time and tokens by activity` (full).
+  - Section "How steps were labeled": its two tables, half each.
+  - `By subagent type` becomes a share and gains `tokens`.
+- **Tools and skills**: `Loaded vs used` moves first in both dashboards and gains `used_share`.
+- **Setups**: Medians, Changes, Usage (full each), then `Session start overhead (estimate)` and `Instruction files` (half each).
+- **Compare**: `Totals` and `Per prompt` half each (Compare starts honoring `width`).
+- **Sessions, SQL**: new tokens. SQL gets a query card with Run in the footer, a results card, and a collapsed schema guide.
+
+Not possible with current data (checked in `ingest.py`): subagents loaded but unused, per-item context size. Skipped: row drill-down, new chart kinds.
+
+#### Plan and tracker
+- Execution: Sonnet 5.5 at medium effort, with one reviewer per task.
+- "Tests pass" means `test_ui`, `test_ingest`, `test_report`, `test_classify`, `test_query`, and `test_steps`.
+- Browser: Playwright on `http://127.0.0.1:8811` (demo data), 1440 x 900, light and dark. The server re-reads `index.html` and `dashboards.toml` per request (checked in `serve.py`); `serve.py` changes need a restart by the user.
+
+Snippets for `browser_evaluate` (each must return `[]`):
+- A, controls: `[...document.querySelectorAll('button,select,input,summary')].filter(e=>e.offsetParent&&!e.closest('.lg,th,.linklike,.term')).map(e=>(e.id||e.className||e.tagName)+':'+Math.round(e.getBoundingClientRect().height)).filter(s=>!s.endsWith(':32'))`
+- B, rows: `Object.values([...document.querySelectorAll('#grid>.panel')].reduce((m,p)=>((m[p.offsetTop]??=[]).push(p.offsetHeight),m),{})).filter(h=>new Set(h).size>1)`
+- C, bar: `[...document.querySelectorAll('.fbar-main :is(button,select,input,summary)')].filter(e=>e.offsetParent).map(e=>{const r=e.getBoundingClientRect();return r.top+'/'+r.height}).filter((v,i,a)=>v!==a[0])`
+- D, headings: `[...document.querySelectorAll('main :is(h1,h2,h3)')].map(h=>+h.tagName[1]).filter((l,i,a)=>i&&l-a[i-1]>1)`
+
+##### UR-1: tokens and shared components
+- [x] UR-1.0 Setup:
+  - The user commits or folds in EX-7 to EX-11.
+  - Create the branch `tracker-ui-layout`.
+  - Copy this section into `PLAN.md`.
+  - Save the output of `tracker query --list` to `/tmp/ur-list-before.json`.
+
+  Check: the dash and home-path tests pass.
+- [x] UR-1.1 (tokens in `:root`; every size, padding, margin and gap uses them; the type check now allows 12, 13, 14, 18, 24, 28 and bans raw sizes; brand uses the section size) Add the tokens to `:root`; every font-size uses `--fs-*`. Check: "UR-1.1: type tokens on {12,13,14,16,18,24,28}, no raw font-size outside :root" replaces the scale check (reason: sizes are now tokens); "UR-1.1: padding, margin and gap values are 0 or on the scale" passes.
+- [x] UR-1.2 (one shared rule for select, input, .btn and disclosure summaries; variants subtle, icon, primary, seg; browser snippet A returns [] on Overview, Work, Models, Explore 3D and SQL) One control rule at `--control-h`, with the variants, the states, and the date fix; delete `.e3d-views .btn` and the summary padding. Check: "UR-1.2: only the shared rule sets a control height"; snippet A on Overview, Explore 3D, and SQL.
+- [x] UR-1.3 (card anatomy with `.ptitle`, `.pbody`, `.pv` and `.pfoot`; Table, Copy table and Show all are subtle buttons; tables lose their inner border; rows stretch; snippet B returns [] on Overview, Work and Models. Also: `el()` now skips null children) Card anatomy, footer, subtle Table, borderless tables, gap 16 with stretch. Check: snippet B on Work and Overview; the computed `.panel .wrap` border is 0; contrast tests pass.
+- [x] UR-1.4 (borderless tiles with dividers and one column per big tile, two under 560px by container query; delta lines reserved only when a comparison exists; legend as a grid; browser: the five tiles share a top and a height) Stat cells, reserved delta lines, legend grid. Check: the Overview tiles share a top and a height; the Work legend lines up at 1440 and 1100 wide.
+- [x] UR-1.5 (page 24, section 18, card 14; `h1[tabindex="-1"]:focus-visible` drops the outline; the focused title shows no outline after a click on Work) Heading roles, h1 focus rule, `scroll-margin-top`. Check: "UR-1.5: only tabindex -1 headings drop the outline" passes, and so does the ring test; after a click on Work, the focused h1 has outline `none`, and Tab shows a ring.
+- [ ] UR-1.6 Human checkpoint. Look at:
+  - bar controls: one height, one baseline
+  - no double borders
+  - a light Table button
+  - even tiles
+  - no outline on the title
+  - dark mode
+
+  Then the review and a commit.
+
+##### UR-2: shell
+- [ ] UR-2.1 `serve.py`: `section` and `link` in `bad_dashboard` and `describe`. Check: bad types are rejected, naming the dashboard and panel; old files load unchanged.
+- [ ] UR-2.2 `navGroups(keys)` in the state block, plus `PAGE_INFO` and `ICONS`. Check: node tests (shipped order; unknown pages go to Your pages; missing pages are skipped; SQL is last; no empty heading); every icon exists; the browser order matches.
+- [ ] UR-2.3 One range control for the bar and both Compare rows (replacing three copies). Check: the node hash tests pass unchanged; in the browser, presets and a custom range give the old keys, reload restores them, and Esc returns focus.
+- [ ] UR-2.4 Sticky bar, chips, Reset, disabled-filter tooltips; `activeFilters` in the state block. Check: node tests (defaults give no chips; the period is never a chip); snippet C; the bar top is 0 at the page bottom; a chip clears only its own key.
+- [ ] UR-2.5 Page header, headings, Open links. Check: snippet D on every page; Open keeps the filters.
+- [ ] UR-2.6 Compare bar, Explore 3D toolbar, Compare `width`. Check: the `a.*` and `b.*` keys restore; snippets A and C.
+- [ ] UR-2.7 Human checkpoint: the user restarts the server and runs `test_serve.py`. Look at: groups, icons, sticky bar, chips, Back, Compare. Then a commit.
+
+##### UR-3: Overview
+- [ ] UR-3.1 `_share` rule. Check: the cases `["share", ["cache_read_share", 0.4237], "42%"]` and a hover of `"42.4%"`; the rule set check gains `share` (reason: a new rule).
+- [ ] UR-3.2 Tile order; `tokens` on the Overview Models and Projects shares. Check: the UI-2.1 column order is updated (reason: tokens first); the share sums equal `Totals.tokens`.
+- [ ] UR-3.3 Token mix, Work groups, Work types hidden, sections, links. Check:
+  - Token mix sums to `Totals.tokens`.
+  - Work groups equals `Activities/Share by group` at the defaults, with the model filter, and at idle=1800.
+  - The Overview order check is updated (same reason).
+  - Every `link` names a page.
+- [ ] UR-3.4 Setup use, Loaded but not used. Check:
+  - With no model filter, the counts equal the `Loaded vs used` rows: all of them, and those with sessions_used > 0.
+  - Not-used rows are exactly the rows with sessions_used = 0.
+  - A model that matches nothing gives zeros.
+  - The variable rule passes.
+- [ ] UR-3.5 `sanity_ui.py` gains the new invariants and runs on real data; record the seconds per panel. Overview over 10 s goes to the review.
+- [ ] UR-3.6 Human checkpoint: tokens, then time, then loaded and used. Then a commit.
+
+##### UR-4: other pages, in order of value
+- [ ] UR-4.1 Models. Check: the per-day sums equal the `By model` tokens, with and without the model filter; the cache share is in [0, 1].
+- [ ] UR-4.2 Tools and skills. Check: the `test_query.py` rows gain `used_share` (reason: a column was added); used_share = used / loaded.
+- [ ] UR-4.3 Setups. Check: both overhead panels return equal rows; `test_steps.py` passes unchanged; est_tokens = chars / 4.
+- [ ] UR-4.4 Projects. Check: the per-day sums equal the share's tokens; project names are short.
+- [ ] UR-4.5 Work. Check: on every row, tokens = input + output + cache read + cache write; the UI-2.3 model check passes.
+- [ ] UR-4.6 Drawer and SQL. Check: the UI-3.4 tests pass; the drawer opens, Esc closes it, focus returns; a SQL example runs; snippet A.
+- [ ] UR-4.7 Human checkpoint per page. Then a commit.
+
+##### UR-5: audit and docs
+- [ ] UR-5.1 CSS audit test: fails on any height, padding, margin, gap, or font-size off the scale. Exceptions, each with a reason: chart 220, canvas 520, sidebar 220, drawer 720, breakpoints, borders of 1 and 2px. Check: it passes, and it fails on a copy with an injected 30px.
+- [ ] UR-5.2 Snippets A to D on every page at 1440 x 900 and 390 x 844, light and dark; no horizontal scroll. Record the results.
+- [ ] UR-5.3 Docs: README Dashboard section, `dashboards.toml` comments, this plan's overrides. Check: `test_query.py` passes; no dashes; no home paths.
+- [ ] UR-5.4 Final checkpoint: `test_serve.py` (run by the user), and every id in `/tmp/ur-list-before.json` is still listed. Then the final review and a commit.
+
+#### Risks
+- Overview gains four requests, one of them `{steps}` (2.4 s on the Work page with real data). UR-3.5 measures it.
+- The date field and container queries were checked only in Chrome. Safari is checked at UR-2.7 (unverified).
+
+#### Resolved questions (user)
+1. Commit the Explore 3D work before UR-1: yes, done (separate commit on `main`).
+2. Replace `Overview/Work types` with `Work groups` on Overview: yes (hidden, not deleted).
+3. Storing the subagent listing so "subagents loaded but unused" can be answered: later, not in this phase.
+
 ### Later, not planned in detail
 - Other agents via `tracker add` (write one usage row: agent, session, model, tokens, timestamps).
 - Context cost estimate (chars / 4 of listings and instructions) as an explicit "estimate" panel.
