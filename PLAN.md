@@ -1180,6 +1180,7 @@ Snippets for `browser_evaluate` (each must return `[]`):
 - [ ] UR-4.5 Work. Check: on every row, tokens = input + output + cache read + cache write; the UI-2.3 model check passes.
 - [ ] UR-4.6 Drawer and SQL. Check: the UI-3.4 tests pass; the drawer opens, Esc closes it, focus returns; a SQL example runs; snippet A.
 - [ ] UR-4.7 Human checkpoint per page. Then a commit.
+- [x] UR-4.8 (built early, at the user's request) Reference page: a `GLOSSARY` of about 70 column definitions in `index.html`, a Filters and options table (with the pages that use each filter), a Pages list, and a search box. `serve.panel_columns` plans every visible panel with `LIMIT 0`, and `GET /api/columns` fills the "Shown on" column. Every column header, tile label and share header now shows its definition on hover. Check: `test_ui.py` fails if a visible panel shows a column with no definition (so UR-3 and UR-4 must add definitions for each new column), or if a definition is for a column nobody shows; every filter variable is described; `test_serve.py` checks the endpoint (run by the user after a restart).
 
 ##### UR-5: audit and docs
 - [ ] UR-5.1 CSS audit test: fails on any height, padding, margin, gap, or font-size off the scale. Exceptions, each with a reason: chart 220, canvas 520, sidebar 220, drawer 720, breakpoints, borders of 1 and 2px. Check: it passes, and it fails on a copy with an injected 30px.

@@ -87,6 +87,9 @@ try:
     check("every panel uses every variable its dashboard shows", not gaps, gaps)
     _, mt = req("GET", "/api/panel?" + urlencode({"d": "Overview", "p": "Totals", "model": "no-such-model"}))
     check("model dropdown filters Totals", mt["rows"][0][mt["columns"].index("sessions")] == 0, mt["rows"])
+    cc, rc = req("GET", "/api/columns")
+    check("/api/columns lists every column a visible panel shows, with no errors", cc == 200 and rc["errors"] == [] and "agent_s" in rc["columns"]
+          and ["Overview", "Totals"] in rc["columns"]["agent_s"], (cc, rc.get("errors")))
     c3, r3 = req("GET", "/api/explore3d?" + urlencode({"x": "work_group", "y": "model", "limit": "10"}))
     check("/api/explore3d returns 3D grid", c3 == 200 and r3["total_tokens"] > 0 and len(r3["cells"]) > 0, (c3, r3))
     check("/api/explore3d rejects bad dimension", req("GET", "/api/explore3d?x=nope&y=model")[0] == 400)

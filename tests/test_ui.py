@@ -279,14 +279,14 @@ for (const dark of [false, true]) {
   // Light mode runs light to dark and dark mode dark to light, so the top cell always stands out from the surface.
   eq("heat scale is monotonic in brightness (dark=" + dark + ")", ts.every((c, i) => i === 0 || (dark ? lum(c) > lum(ts[i - 1]) : lum(c) < lum(ts[i - 1]))), true);
 }
-const SHIPPED = ["Overview", "Work", "Projects", "Models", "Tools and skills", "Setups", "Sessions", "Compare", "Explore 3D", "SQL"];
+const SHIPPED = ["Overview", "Work", "Projects", "Models", "Tools and skills", "Setups", "Sessions", "Compare", "Explore 3D", "SQL", "Reference"];
 eq("navGroups: the shipped pages in the planned order, SQL last", navGroups(SHIPPED).map(g => [g.heading, g.items]),
-  [[null, ["Overview", "Explore 3D"]], ["Usage", ["Models", "Projects", "Work"]], ["Setup", ["Tools and skills", "Setups"]], ["Investigate", ["Sessions", "Compare"]], ["Query", ["SQL"]]]);
+  [[null, ["Overview", "Explore 3D"]], ["Usage", ["Models", "Projects", "Work"]], ["Setup", ["Tools and skills", "Setups"]], ["Investigate", ["Sessions", "Compare"]], ["Query", ["SQL"]], ["Help", ["Reference"]]]);
 eq("navGroups: the order does not depend on the order given", navGroups(SHIPPED.slice().reverse()).map(g => g.items), navGroups(SHIPPED).map(g => g.items));
-eq("navGroups: a page of your own goes under Your pages, before SQL, in the order given", navGroups([...SHIPPED, "UI demo", "Another"]).map(g => g.heading).slice(-2), ["Your pages", "Query"]);
+eq("navGroups: a page of your own goes under Your pages, before SQL, in the order given", navGroups([...SHIPPED, "UI demo", "Another"]).map(g => g.heading).slice(-3), ["Your pages", "Query", "Help"]);
 eq("navGroups: your pages keep their given order", navGroups([...SHIPPED, "UI demo", "Another"]).find(g => g.heading === "Your pages").items, ["UI demo", "Another"]);
 eq("navGroups: a missing page is skipped and no heading is left empty", navGroups(["Overview", "Compare"]).map(g => [g.heading, g.items]), [[null, ["Overview"]], ["Investigate", ["Compare"]]]);
-eq("navGroups: no pages gives no groups; SQL alone is the Query group", [navGroups([]).length, navGroups(["SQL"]).map(g => g.heading)], [0, ["Query"]]);
+eq("navGroups: no pages gives no groups; SQL alone is the Query group", [navGroups([]).length, navGroups(["SQL", "Reference"]).map(g => g.heading)], [0, ["Query", "Help"]]);
 eq("navGroups: every page appears exactly once", navGroups([...SHIPPED, "X"]).flatMap(g => g.items).sort(), [...SHIPPED, "X"].sort());
 const FD = (used = {}) => [{ key: "project", name: "Project", def: "all", used: used.project ?? true, label: v => v }, { key: "model", name: "Model", def: "all", used: used.model ?? true, label: v => v.toUpperCase() },
   { key: "setup", name: "Setup", def: "all", used: true, label: v => "setup " + v }, { key: "idle", name: "Idle cutoff", def: "300", used: used.idle ?? true, label: v => v + " s" }];
@@ -396,6 +396,23 @@ eq("no NaN anywhere", [fmtNum(NaN), fmtNum(Infinity), fmtDur(NaN), fmtChg(NaN, 1
           any(sel == ".grid" and "gap: var(--gap-card)" in body and "align-items: stretch" in body for sel, body in outside) and any(".pfoot" in sel for sel, _ in outside))
     # UR-1.5: headings and focus.
     h = {sel: body for sel, body in outside}
+    # Reference page: one list of definitions that the page and the header tooltips share.
+    gl_src = html.split("const GLOSSARY = {")[1].split("\n};")[0]
+    gl_keys = re.findall(r"^  (\w+): \[\"([A-Za-z ]+)\", \"(.+?)\"\],?$", gl_src, re.M)
+    pc = serve.panel_columns(db, cfg)
+    shown = set(pc["columns"])
+    check("Reference: every visible panel plans without error", pc["errors"] == [], pc["errors"])
+    check("Reference: every column a visible panel shows has a definition", shown <= {k for k, _, _ in gl_keys}, sorted(shown - {k for k, _, _ in gl_keys}))
+    check("Reference: no definition is for a column nobody shows", {k for k, _, _ in gl_keys} <= shown, sorted({k for k, _, _ in gl_keys} - shown))
+    check("Reference: every definition is a sentence in a known group, and none is duplicated",
+          all(d.endswith(".") and len(d) > 20 for _, _, d in gl_keys) and len({k for k, _, _ in gl_keys}) == len(gl_keys)
+          and {g for _, g, _ in gl_keys} <= {"Time", "Tokens", "Counts", "Tools and skills", "Setups", "Work classification", "Names and dates"}, gl_keys[:2])
+    opt_src = html.split("const OPTIONS = [")[1].split("\n];")[0]
+    check("Reference: every filter variable has an entry in Filters and options",
+          all(('"%s"' % v) in opt_src for v in set(cfg["vars"]) - {"since", "start", "end", "session"}) and '"period"' in opt_src, opt_src[:80])
+    check("Reference: the route, the sidebar and the header tooltips use the list",
+          '"reference"' in html.split("const RESERVED = [")[1].split("]")[0] and "GLOSSARY[c]" in html and '"Reference":' in html.split("const PAGE_INFO")[1])
+    check("Reference: the page is served by /api/columns", "/api/columns" in html and "/api/columns" in open(os.path.join(src_dir, "serve.py")).read())
     check("UR-2.2: every shipped page has an icon and a one-line note, and there is a fallback icon",
           all(('"%s":' % n) in html.split("const ICONS")[1].split("};")[0] and ('"%s":' % n) in html.split("const PAGE_INFO")[1].split("};")[0]
               for n in sorted({d.get("page", d["name"]) for d in cfg["dashboards"] if not d.get("hidden")} | {"Explore 3D", "SQL"})) and '"": "M' in html)

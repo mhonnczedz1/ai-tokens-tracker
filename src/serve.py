@@ -187,6 +187,29 @@ def schema_text():
     return (HERE / "SCHEMA.md").read_text(encoding="utf-8")
 
 
+def panel_columns(db, cfg):
+    """Every column a visible panel returns, with the panels that show it: {column: [[page, panel title], ...]}.
+    Each panel is planned with LIMIT 0, so nothing is computed. A panel that fails is listed under "errors"."""
+    cols, errors = {}, []
+    for d in cfg["dashboards"]:
+        if d.get("hidden") and d["name"] != "Session detail":
+            continue
+        page = "Sessions (detail)" if d["name"] == "Session detail" else str(d.get("page", d["name"])).strip()
+        for p in d["panels"]:
+            if p.get("hidden"):
+                continue
+            try:
+                res = query(db, "SELECT * FROM (" + expand(p["sql"]) + ") LIMIT 0", bind(cfg, {}))
+            except (sqlite3.Error, ValueError) as e:
+                errors.append('dashboard "%s" panel "%s": %s' % (d["name"], p["title"], e))
+                continue
+            for c in res["columns"]:
+                cols.setdefault(c, [])
+                if [page, p["title"]] not in cols[c]:
+                    cols[c].append([page, p["title"]])
+    return {"columns": cols, "errors": errors}
+
+
 def find_panel(cfg, dname, title):
     """The (dashboard, panel) pair, or ValueError naming what is unknown and what exists."""
     d = next((d for d in cfg["dashboards"] if d["name"] == dname), None)
@@ -290,6 +313,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, describe(db, load_config()))
             if not post and url.path == "/api/panel":
                 return self.send(200, run_panel(db, load_config(), parse_qs(url.query)))
+            if not post and url.path == "/api/columns":
+                return self.send(200, panel_columns(db, load_config()))
             if not post and url.path == "/api/schema":
                 return self.send(200, {"text": schema_text()})
             if not post and url.path == "/api/explore3d":

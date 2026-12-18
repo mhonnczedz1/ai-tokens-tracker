@@ -38,6 +38,7 @@ Every command imports new transcript lines first, so there is no daemon and no h
 - Projects, Models, Tools and skills, Setups: one share or table per question, as raw numbers.
 - Sessions: the latest 200 sessions. A session id (or its row) opens a drawer on the right with that session's totals, turns, and tools. Esc, Close, or Back closes it.
 - Compare: two filter rows, A and B (period, project, model, setup), run through the same panels. It shows both numbers and "Difference is B minus A", with no judgment. A starts as the period before B.
+- Reference: what every column, filter and option means, with the pages each is shown on. Hovering any column header shows the same definition.
 - Explore 3D: see below.
 - SQL: one read-only SELECT or WITH statement (5,000 rows, 30 s), with example buttons and the schema guide from `src/SCHEMA.md`. The last query is kept for the browser session only.
 

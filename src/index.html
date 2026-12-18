@@ -139,6 +139,14 @@ th[aria-sort="descending"] button::after { border-top-color: currentColor; borde
 .num { text-align: right; }
 td.lbl { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; }
 /* Third-width panels hold up to three value columns, so give the label less room; the full name stays in the tooltip. */
+.refbody { display: flex; flex-direction: column; gap: var(--sp-4); }
+.refbody .wrap { max-height: none; }
+.refbody table { table-layout: fixed; }
+.refbody th:first-child { width: 240px; }
+.refbody th:last-child { width: 280px; }
+.refbody td.lbl { max-width: none; white-space: normal; }
+td.wrapcell { white-space: normal; vertical-align: top; }
+.refbody td { vertical-align: top; }
 .w-third th, .w-third td { padding: var(--sp-1) var(--sp-2); }
 .w-third td.lbl { max-width: 13ch; }
 .tools, .pctrl { display: flex; gap: var(--sp-2); }
@@ -361,7 +369,7 @@ function fmtCase(rule, x) {
 const DEFAULTS = { period: "30", project: "all", model: "all", idle: "300" };
 const PERIODS = [["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"], ["all", "All time"], ["custom", "Custom dates"]];
 const IDLE_OPTIONS = [["60", "1 minute"], ["300", "5 minutes"], ["900", "15 minutes"], ["1800", "30 minutes"]];
-const RESERVED = ["sql", "selftest", "explore-3d"];
+const RESERVED = ["sql", "selftest", "explore-3d", "reference"];
 const FIXED = new Map([["agent_s", 1], ["active_s", 2], ["input", 3], ["output", 4], ["cache_read", 5], ["cache_write", 6]]);
 const ORDER = [7, 8, 1, 2, 3, 4, 5, 6];
 const slugBase = n => String(n).trim().toLowerCase().replace(/\s+/g, "-") || "page";
@@ -494,7 +502,8 @@ function activeFilters(S, defs) {
 const NAV_PLAN = [[null, ["Overview", "Explore 3D"]], ["Usage", ["Models", "Projects", "Work"]], ["Setup", ["Tools and skills", "Setups"]], ["Investigate", ["Sessions", "Compare"]]];
 function navGroups(have) {
   const planned = new Set(NAV_PLAN.flatMap(g => g[1])), groups = NAV_PLAN.map(([heading, names]) => ({ heading, items: names.filter(n => have.includes(n)) }));
-  groups.push({ heading: "Your pages", items: have.filter(n => !planned.has(n) && n !== "SQL") }, { heading: "Query", items: have.includes("SQL") ? ["SQL"] : [] });
+  groups.push({ heading: "Your pages", items: have.filter(n => !planned.has(n) && n !== "SQL" && n !== "Reference") }, { heading: "Query", items: have.includes("SQL") ? ["SQL"] : [] },
+    { heading: "Help", items: have.includes("Reference") ? ["Reference"] : [] });
   return groups.filter(g => g.items.length);
 }
 // Explore 3D helpers. Time is lopsided, so color follows its square root (a linear scale leaves all but the top cell pale).
@@ -557,6 +566,7 @@ Object.keys(TERMS).forEach(k => { const s = el("span", "", TERMS[k]); s.id = "te
 function helpOn(node, c) {
   const k = TERM_OF.get(c);
   if (k) { node.setAttribute("data-help", TERMS[k]); node.setAttribute("aria-describedby", "term-" + k); }
+  else if (Object.prototype.hasOwnProperty.call(GLOSSARY, c)) { ensureTerm(c); node.setAttribute("data-help", GLOSSARY[c][1]); node.setAttribute("aria-describedby", "term-" + c); }
 }
 // A label that carries a definition (tiles and share headers). Sort buttons use helpOn on the button itself, so nothing focusable nests.
 function labelNode(c) {
@@ -1043,6 +1053,7 @@ const PAGE_INFO = {
   "Sessions": "Every session, newest first. Open one for its turns and tools.",
   "Compare": "Two periods side by side, with the difference.",
   "SQL": "Ask your own questions of the data. Read only.",
+  "Reference": "What every column, filter and option means.",
 };
 // 16 px line icons, one path each, drawn in the text color. The last entry is the fallback for a page of your own.
 const ICONS = {
@@ -1056,13 +1067,14 @@ const ICONS = {
   "Sessions": "M5 3.5h9M5 8h9M5 12.5h9M2 3.5h.5M2 8h.5M2 12.5h.5",
   "Compare": "M2 2.5h5v11H2zM9 2.5h5v11H9z",
   "SQL": "M2 3h12v10H2zM4.5 6l2 2-2 2M8 10.5h3.5",
+  "Reference": "M3 2.5h8a2 2 0 0 1 2 2v9H5a2 2 0 0 1-2-2zM5 11.5h8M6 5.5h4",
   "": "M3 3h10v10H3z",
 };
 const NAV_ICON = (name) => { const s = sv("svg", { viewBox: "0 0 16 16", width: "16", height: "16", "aria-hidden": "true", focusable: "false" }, sv("path", { d: ICONS[name] || ICONS[""] })); s.classList.add("ico"); return s; };
 function buildSide() {
-  const slugOf = n => n === "Explore 3D" ? "explore-3d" : n === "SQL" ? "sql" : (pages.find(p => p.name === n) || {}).slug;
+  const slugOf = n => n === "Explore 3D" ? "explore-3d" : n === "SQL" ? "sql" : n === "Reference" ? "reference" : (pages.find(p => p.name === n) || {}).slug;
   const mk = n => { const sl = slugOf(n), a = el("a", "", NAV_ICON(n), el("span", "", n)); a.dataset.slug = sl; a.href = "#/" + encodeURIComponent(sl); return a; };
-  navGroups([...pages.map(p => p.name), "Explore 3D", "SQL"]).forEach((g, i) => {
+  navGroups([...pages.map(p => p.name), "Explore 3D", "SQL", "Reference"]).forEach((g, i) => {
     const list = el("ul", "navlist", ...g.items.map(n => el("li", "", mk(n))));
     const box = el("div", "navgroup", ...(g.heading ? [Object.assign(el("div", "navhead", g.heading), { id: "nav-" + i })] : []), list);
     if (g.heading) list.setAttribute("aria-labelledby", "nav-" + i);
@@ -1507,6 +1519,143 @@ function showExplore3d(q) {
   return h;
 }
 
+/* ---- reference ---- */
+// One definition per column name. The Reference page lists them, and every column header shows its definition on hover.
+// Keep a definition to a sentence or two, with no double quotes. Groups: Time, Tokens, Counts, Tools and skills, Setups, Work classification, Names and dates.
+const GLOSSARY = {
+  agent_s: ["Time", "Time the agent spent working on your prompts. Pauses longer than the idle cutoff are left out."],
+  active_s: ["Time", "Time with any activity in the session, the agent's or yours (reading, typing). Pauses longer than the idle cutoff are left out."],
+  wall_s: ["Time", "From the first to the last event of a session, pauses included."],
+  median_active_per_prompt_s: ["Time", "The middle value, over a setup's sessions, of active time divided by prompts."],
+  tokens: ["Tokens", "All tokens added up: input, output, cache read and cache write."],
+  input: ["Tokens", "Input tokens the model read fresh, not served from the cache."],
+  output: ["Tokens", "Tokens the model wrote, reasoning included."],
+  cache_read: ["Tokens", "Input tokens served from the prompt cache, which is earlier context replayed."],
+  cache_write: ["Tokens", "Input tokens written to the prompt cache so later steps can reuse them."],
+  label_input: ["Tokens", "Input of a step: the new context since the step before."],
+  label_output: ["Tokens", "Output of a step, reasoning included."],
+  label_reasoning: ["Tokens", "The part of a step's output spent on reasoning, where the log says so."],
+  label_cached: ["Tokens", "Replayed context of a step: its cache reads."],
+  reasoning_share: ["Tokens", "Reasoning divided by output, over the steps where reasoning is known."],
+  steps_reasoning_unknown: ["Tokens", "Steps whose log does not say how much of the output was reasoning."],
+  first_step_input: ["Tokens", "Input of the first step of each session, added up: what a session starts with."],
+  est_rules_and_prompt: ["Tokens", "Estimate of the first step's input that came from instruction files and your prompt: the first step's input minus the listings."],
+  est_tool_and_skill_listings: ["Tokens", "Estimate, from listing characters divided by 4, of the tool and skill listings in the first step."],
+  median_input_incl_cache_per_prompt: ["Tokens", "The middle value, over a setup's sessions, of input plus cache read plus cache write, divided by prompts."],
+  median_output_per_prompt: ["Tokens", "The middle value, over a setup's sessions, of output divided by prompts."],
+  sessions: ["Counts", "Number of sessions: one run of Claude Code from start to finish."],
+  prompts: ["Counts", "Number of prompts you typed."],
+  messages: ["Counts", "Number of model replies in the log."],
+  steps: ["Counts", "Number of steps: one model response within a turn, the unit that work activities are given to."],
+  runs: ["Counts", "Number of subagent runs started."],
+  subagent_runs: ["Counts", "Number of subagent runs started."],
+  sessions_with_listing_sizes: ["Counts", "Sessions whose log recorded the size of the tool and skill listings, so the estimate could be made."],
+  calls: ["Counts", "Number of times the tool or server in the row was called."],
+  tool_calls: ["Counts", "Number of tool calls, MCP calls included."],
+  mcp_calls: ["Counts", "Number of calls to tools from MCP servers."],
+  skill_uses: ["Counts", "Number of times a skill was used."],
+  uses: ["Counts", "Number of times a skill was used."],
+  errors: ["Counts", "Number of calls that came back as an error."],
+  tool: ["Tools and skills", "Name of a tool. An MCP tool shows as its server and tool."],
+  tools: ["Tools and skills", "The tools used most in a turn."],
+  server: ["Tools and skills", "Name of an MCP server."],
+  skill: ["Tools and skills", "Name of a skill, as it is listed in the setup."],
+  via_tool: ["Tools and skills", "Uses where the agent chose the skill and started it through the Skill tool."],
+  via_slash: ["Tools and skills", "Uses where you started the skill by typing its slash command."],
+  sessions_loaded: ["Tools and skills", "Sessions in which the item was loaded, which means it was available."],
+  sessions_used: ["Tools and skills", "Sessions in which the loaded item was actually used."],
+  kind: ["Tools and skills", "What the item is: a skill or an MCP server."],
+  name: ["Tools and skills", "Name of the skill or MCP server."],
+  setup: ["Setups", "A setup is the set of instruction files, skills, MCP servers, model and effort that a session started with. This is its short id."],
+  prev_setup: ["Setups", "The setup of the project's session before this one."],
+  skills: ["Setups", "Number of skills loaded in the setup."],
+  mcp_servers: ["Setups", "Number of MCP servers loaded in the setup."],
+  instruction_files: ["Setups", "Number of instruction files loaded in the setup, such as CLAUDE.md files."],
+  effort: ["Setups", "The reasoning effort the session ran with."],
+  added: ["Setups", "What the new setup has that the one before did not."],
+  removed: ["Setups", "What the one before had that the new setup does not."],
+  also_changed: ["Setups", "Other settings that changed besides skills, servers and instruction files, such as model, effort or version."],
+  activity: ["Work classification", "The kind of work a step did, with its number, for example 1.3 Source File Reading."],
+  grp_name: ["Work classification", "The work group an activity belongs to, such as Discovery and Context."],
+  work_type: ["Work classification", "The kind of work a whole turn did, decided from the turn's prompt and tool calls."],
+  work_types: ["Work classification", "The kinds of work found in a session's turns."],
+  basis: ["Work classification", "How a step's activity was decided. Rule: a rule matched. Proxy: inferred from nearby steps. Estimate: a guess. None: it called tools but no rule matched."],
+  coarse_steps: ["Work classification", "Steps decided from the first word of a Bash command only, because the full command was not stored."],
+  series: ["Work classification", "The name of the line or bar segment in a chart."],
+  type: ["Work classification", "The type of subagent, such as explorer or worker."],
+  project: ["Names and dates", "The project, which is the folder Claude Code ran in."],
+  model: ["Names and dates", "The model that answered."],
+  main_model: ["Names and dates", "The model a session used the most."],
+  session: ["Names and dates", "The first characters of a session id."],
+  session_id: ["Names and dates", "The id of a session. Select it to open the session's detail."],
+  day_local: ["Names and dates", "A calendar day in your local time. A session counts on the day it started."],
+  started_local: ["Names and dates", "When the session started, in your local time."],
+  turn_local: ["Names and dates", "When the turn started (its prompt), in your local time."],
+  first_used_local: ["Names and dates", "When the first session with this setup started, in your local time."],
+};
+// The filters and the other options, with the URL keys that carry them. Pages that use each one are found from the dashboards.
+const OPTIONS = [
+  ["period", "Period", "The dates to look at. Last 7, 30 or 90 days count today and the days before it, in your local time. All time has no limits. A custom range runs from the first to the last day you pick, both included.", "period, start, end"],
+  ["project", "Project", "Only sessions from one project. All shows every project.", "project"],
+  ["model", "Model", "Only sessions in which this model was used.", "model"],
+  ["setup", "Setup", "Only sessions that started with one setup (see Setups under Names). Used on Compare.", "setup"],
+  ["idle", "Idle cutoff", "A pause longer than this is not counted as work. The default is 5 minutes. It changes agent time, active time and the charts built on them, never tokens or counts. Wall time always includes pauses. Example: 2 minutes of work, a 40 minute pause, then 3 minutes of work gives 5 minutes of agent time.", "idle"],
+];
+const OPTION_NOTES = [
+  ["Compare", "Two sets of filters, A and B, and the difference B minus A. A can be the period before B. The keys are a. and b. followed by the filter key."],
+  ["Explore 3D, X axis and Y axis", "The two things to cross: work group, models, tools, skills, subagents or work activity. The keys are x and y."],
+  ["Explore 3D, Per axis", "How many rows or columns to show per axis, by tokens. The rest are folded into Other. The key is limit."],
+  ["Explore 3D, camera", "Drag to rotate, right drag or Shift drag to pan, scroll or pinch to zoom, double click to reset. The buttons over the chart snap to a side."],
+  ["Reading numbers", "Large numbers are shortened (35.1K, 3.1B) and times are shown as 4m 5s. Hover for the exact value. A percent in a share panel is a share of the rows shown."],
+];
+function ensureTerm(c) {
+  if (!$("term-" + c) && GLOSSARY[c]) { const s = el("span", "", GLOSSARY[c][1]); s.id = "term-" + c; $("terms").append(s); }
+}
+const slugHash = sl => "#/" + encodeURIComponent(sl);
+function showReference() {
+  setCurrent("reference"); page = null; ++gen;
+  const search = el("input"); search.type = "search"; search.setAttribute("aria-label", "Search the reference"); search.placeholder = "Search";
+  const body = el("div", "refbody"), cols = el("p", "mute", "Loading"), where = new Map(), blocks = [];
+  const names = k => (where.get(k) || []).map(x => x[0]).filter((v, i, a) => a.indexOf(v) === i);
+  const pagesOf = k => names(k).map(n => { const pg = pages.find(x => x.name === n); return pg ? Object.assign(el("a", "", n), { href: slugHash(pg.slug) }) : document.createTextNode(n); })
+    .flatMap((n, i) => i ? [", ", n] : [n]);
+  const group = (title, rows, id) => {
+    const tb = el("tbody", "", ...rows.map(r => Object.assign(el("tr", "", ...r.cells), { searchText: r.text.toLowerCase() })));
+    const sec = el("section", "panel w-full", el("div", "phead", el("div", "ptitle", el("h3", "", title))), el("div", "wrap", el("table", "", el("thead", "", el("tr", "", ...id.map(h => el("th", h[1], h[0])))), tb)));
+    sec.rowsList = [...tb.children]; blocks.push(sec); return sec;
+  };
+  const colRows = g => Object.entries(GLOSSARY).filter(([, v]) => v[0] === g).map(([k, v]) => ({
+    text: k + " " + fmtLabel(k) + " " + v[1],
+    cells: [el("td", "lbl", el("strong", "", fmtLabel(k)), el("div", "note", k)), el("td", "wrapcell", v[1]), el("td", "wrapcell where", ...(where.size ? pagesOf(k) : []))] }));
+  const fill = () => {
+    const parts = [];
+    parts.push(el("h2", "dash", "Columns and metrics"));
+    ["Time", "Tokens", "Counts", "Tools and skills", "Setups", "Work classification", "Names and dates"].forEach(g => parts.push(group(g, colRows(g), [["Name"], ["Meaning"], ["Shown on"]])));
+    parts.push(el("h2", "dash", "Filters and options"));
+    parts.push(group("Filters", OPTIONS.map(([key, name, def, urlKeys]) => {
+      const used = pages.filter(p => key === "period" ? p.vars.has("start") || p.vars.has("since") : p.vars.has(key)).map(p => Object.assign(el("a", "", p.name), { href: slugHash(p.slug) })).flatMap((n, i) => i ? [", ", n] : [n]);
+      return { text: name + " " + def, cells: [el("td", "lbl", el("strong", "", name), el("div", "note", "URL: " + urlKeys)), el("td", "wrapcell", def), el("td", "wrapcell where", ...used)] };
+    }), [["Filter"], ["Meaning"], ["Used on"]]));
+    parts.push(group("Other options", OPTION_NOTES.map(([n, d]) => ({ text: n + " " + d, cells: [el("td", "lbl", el("strong", "", n)), el("td", "wrapcell", d), el("td", "wrapcell")] })), [["Where"], ["What it does"], [""]]));
+    parts.push(el("h2", "dash", "Pages"));
+    parts.push(group("What each page answers", Object.entries(PAGE_INFO).map(([n, d]) => {
+      const pg = n === "Explore 3D" ? { slug: "explore-3d" } : n === "SQL" ? { slug: "sql" } : pages.find(x => x.name === n);
+      return { text: n + " " + d, cells: [el("td", "lbl", pg ? Object.assign(el("a", "", n), { href: "#/" + encodeURIComponent(pg.slug) }) : n), el("td", "wrapcell", d), el("td", "wrapcell")] };
+    }), [["Page"], ["Answers"], [""]]));
+    body.replaceChildren(...parts);
+  };
+  const filter = () => {
+    const q = search.value.trim().toLowerCase();
+    blocks.forEach(b => { let any = false; b.rowsList.forEach(r => { const hit = !q || r.searchText.includes(q); r.hidden = !hit; any = any || hit; }); b.hidden = !any; });
+    body.querySelectorAll("h2.dash").forEach(h => { let n = h.nextElementSibling, any = false; while (n && !n.matches("h2.dash")) { any = any || !n.hidden; n = n.nextElementSibling; } h.hidden = !any; });
+  };
+  search.oninput = filter;
+  fill();
+  fetch("/api/columns").then(r => r.json()).then(c => { if (c.error) throw new Error(c.error); where.clear(); Object.entries(c.columns).forEach(([k, v]) => where.set(k, v)); fill(); filter(); })
+    .catch(e => { const old = /not found/i.test(e.message || ""); body.prepend(el("p", "note", old ? "The Shown on column needs a newer server. Restart the tracker server and reload this page." : "Could not load where each column is shown: " + (e.message || e))); });
+  return showView("Reference", el("div", "row", search), body);
+}
+
 // Example buttons come from the fenced sql blocks in SCHEMA.md; each is labeled with the line above its block.
 const SQL_EXAMPLE = /^([^\n`][^\n]*?):?\n```sql\n([\s\S]*?)\n```/gm;
 function sqlExamples(text) { return [...String(text).matchAll(SQL_EXAMPLE)].map(m => ({ label: m[1].trim(), sql: m[2] })); }
@@ -1783,6 +1932,7 @@ function route(focus) {
   let h;
   if (drawerId) hideDrawer();
   if (sl === "sql") h = showSql();
+  else if (sl === "reference") h = showReference();
   else if (sl === "explore-3d") {
     S = readState(new URLSearchParams(q), (n, v) => v !== null && !!cfg.vars[n] && cfg.vars[n].options.some(o => o.value === v), extraNames());
     h = showExplore3d(q);
