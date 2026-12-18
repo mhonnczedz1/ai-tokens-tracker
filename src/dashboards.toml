@@ -488,7 +488,9 @@ hidden = true
 sql = """{sessions} SELECT substr(session_id, 1, 8) AS session, project,
   datetime(started_at, 'unixepoch', 'localtime') AS started_local, prompts, wall_s, active_s, agent_s,
   i AS input, o AS output, cr AS cache_read, cw AS cache_write, calls AS tool_calls, mcp AS mcp_calls,
-  skills AS skill_uses FROM s ORDER BY started_at DESC LIMIT 100"""
+  skills AS skill_uses FROM s
+  WHERE (:model IS NULL OR EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.session_id AND m.model = :model))
+  ORDER BY started_at DESC LIMIT 100"""
 
 # Compare runs each panel twice, once with the A variables and once with the B variables, so every panel uses :setup, :model,
 # and the project and period filters. A one-row panel becomes one row per metric; a many-row panel is joined on its label columns.

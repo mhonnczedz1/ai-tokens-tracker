@@ -409,6 +409,11 @@ eq("no NaN anywhere", [fmtNum(NaN), fmtNum(Infinity), fmtDur(NaN), fmtChg(NaN, 1
           serve.run_panel(db, cfg, {"d": ["Compare"], "p": ["Totals"], "setup": ["nothing"]})["rows"][0][0] == 0)
     conn_t.close()
 
+    # The same rule test_serve.py checks, without sockets: every panel uses every variable its dashboard shows, except idle.
+    all_gaps = [(d["name"], p["title"], v) for d in cfg["dashboards"] for p in d["panels"]
+                for v in set(serve.panel_vars(cfg, d)) - {"idle"} if not re.search(r":%s\b" % v, serve.expand(p["sql"]))]
+    check("every shipped panel uses every variable its dashboard shows (socket-free copy of the test_serve rule)", not all_gaps, all_gaps)
+
     # Review fixes: ids stay text; a NULL tool name must not break Explore 3D
     check("review: session and setup ids bind as text, even when all digits or zero-padded",
           serve.bind(cfg, {"setup": ["0123456789"], "session": ["000123"]})["setup"] == "0123456789"
