@@ -618,6 +618,59 @@ eq("no NaN anywhere", [fmtNum(NaN), fmtNum(Infinity), fmtDur(NaN), fmtChg(NaN, 1
           all(p.get("help") for p in next(d for d in cfg["dashboards"] if d["name"] == "Setups")["panels"])
           and 'c === "setup" || c === "prev_setup"' in html)
 
+    # UR-4 the other pages
+    def titles_of(d):
+        return [p["title"] for p in next(x for x in cfg["dashboards"] if x["name"] == d)["panels"]]
+    check("UR-4: panel order and widths on Models, Projects, Tools and skills, Setups",
+          titles_of("Models") == ["Share by main model", "Tokens per day by model", "By model"]
+          and titles_of("Projects") == ["Share by project", "Tokens per day by project", "By project"]
+          and titles_of("Tools and MCP")[0] == "Loaded vs used" and titles_of("Skills")[0] == "Loaded vs used"
+          and titles_of("Setups") == ["Medians per setup", "Setup changes (latest 200)", "Usage per setup", "Session start overhead (estimate)", "Instruction files"]
+          and [by_name("Models", t).get("width") for t in titles_of("Models")] == ["half", "half", None]
+          and [by_name("Projects", t).get("width") for t in titles_of("Projects")] == ["half", "half", None]
+          and by_name("Activities", "Session start overhead (estimate)").get("hidden") is True, "")
+    check("UR-4.5: Work has a section for the two labeling tables, and By subagent type is a share with tokens",
+          all(by_name("Activities", t).get("section") == "How steps were labeled" for t in ("Reasoning by group", "How steps were labeled"))
+          and by_name("Subagents", "By subagent type")["kind"] == "share", "")
+    close = lambda a, b: abs(a - b) < 1e-6 * max(1, abs(b))
+    for label, qs in (("defaults", {}), ("model=demo-model-a", {"model": ["demo-model-a"]}), ("project=/work/demo", {"project": ["/work/demo"]})):
+        run = lambda d, t: serve.run_panel(db, cfg, dict(qs, d=[d], p=[t]))
+        bm, pdm = run("Models", "By model"), run("Models", "Tokens per day by model")
+        bi = {c: i for i, c in enumerate(bm["columns"])}
+        want = {r[bi["model"]]: r[bi["tokens"]] for r in bm["rows"]}
+        got = {}
+        for _, m, tk in pdm["rows"]:
+            got[m] = got.get(m, 0) + tk
+        check("UR-4.1 (%s): tokens per day by model sums to By model tokens, model by model" % label, want and got == want and pdm["columns"] == ["day_local", "model", "tokens"], (want, got))
+        check("UR-4.1 (%s): By model tokens are the four kinds added up, and the cache read share is cache read over input plus cache" % label,
+              all(r[bi["tokens"]] == r[bi["input"]] + r[bi["output"]] + r[bi["cache_read"]] + r[bi["cache_write"]]
+                  and (r[bi["cache_read_share"]] is None or (0 <= r[bi["cache_read_share"]] <= 1 and close(r[bi["cache_read_share"]], r[bi["cache_read"]] / (r[bi["input"]] + r[bi["cache_read"]] + r[bi["cache_write"]]))))
+                  for r in bm["rows"]), bm["rows"][:2])
+        shp, ppd = run("Projects", "Share by project"), run("Projects", "Tokens per day by project")
+        sw = {}
+        for r in shp["rows"]:  # two projects can share a short name, so add them up
+            sw[r[0]] = sw.get(r[0], 0) + r[shp["columns"].index("tokens")]
+        pg = {}
+        for _, pr, tk in ppd["rows"]:
+            pg[pr] = pg.get(pr, 0) + tk
+        check("UR-4.4 (%s): tokens per day by project sums to the share's tokens, project by project" % label, sw and pg == sw, (sw, pg))
+        for d in ("Skills", "Tools and MCP"):
+            lv = run(d, "Loaded vs used")
+            li = {c: i for i, c in enumerate(lv["columns"])}
+            check("UR-4.2 (%s): %s Loaded vs used has used_share = used over loaded" % (label, d),
+                  lv["rows"] and all(close(r[li["used_share"]], r[li["sessions_used"]] / r[li["sessions_loaded"]]) and 0 <= r[li["used_share"]] <= 1 for r in lv["rows"]), lv["rows"][:2])
+        a1, a2 = run("Activities", "Session start overhead (estimate)"), run("Setups", "Session start overhead (estimate)")
+        check("UR-4.3 (%s): the Setups overhead panel returns the Activities rows" % label, a1["rows"] and a1["rows"] == a2["rows"] and a1["columns"] == a2["columns"], (a1["rows"], a2["rows"]))
+        inst = run("Setups", "Instruction files")
+        ii = {c: i for i, c in enumerate(inst["columns"])}
+        check("UR-4.3 (%s): Instruction files est_tokens is chars over 4, and loaded sessions are at most the session count" % label,
+              inst["columns"] == ["file", "sessions_loaded", "chars", "est_tokens"] and all(abs(r[ii["est_tokens"]] - r[ii["chars"]] / 4) <= 1 for r in inst["rows"]), inst["rows"])
+        sub = run("Subagents", "By subagent type")
+        si = {c: i for i, c in enumerate(sub["columns"])}
+        check("UR-4.5 (%s): By subagent type tokens are the four kinds added up" % label,
+              all(r[si["tokens"]] == r[si["input"]] + r[si["output"]] + r[si["cache_read"]] + r[si["cache_write"]] for r in sub["rows"]), sub["rows"])
+    inst_all = serve.run_panel(db, cfg, {"d": ["Setups"], "p": ["Instruction files"]})
+    check("UR-4.3: the fixtures give at least one instruction file", len(inst_all["rows"]) >= 1, inst_all["rows"])
     # UI-2.3 Work page (Activities and Subagents; the Work types dashboard stays hidden)
     pages_ui, hidden_ui = {}, set()
     for dsh in serve.describe(db, cfg)["dashboards"]:

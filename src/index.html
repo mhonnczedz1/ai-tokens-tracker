@@ -116,7 +116,7 @@ details[open] > summary { border-color: var(--accent); color: var(--accent); }
 .ptitle { min-width: 0; }
 .ptitle h2, .ptitle h3 { display: flex; align-items: center; min-height: var(--control-h); }
 .help { margin: 0; font-size: var(--fs-label); color: var(--text-muted); }
-.pbody { flex: 1; display: flex; flex-direction: column; min-width: 0; container: pb / inline-size; }
+.pbody { flex: 1; display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; container: pb / inline-size; }
 .pv { flex: 1; display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
 .pv > .pfoot { margin-top: auto; }
 .pfoot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--sp-2) var(--sp-3); font-size: var(--fs-label); color: var(--text-muted); }
@@ -172,6 +172,9 @@ details.guide pre { max-height: 360px; overflow: auto; padding: var(--sp-3); mar
 @media (max-width: 899px) { .drawer { width: 100%; } }
 .dhead { display: flex; justify-content: space-between; align-items: flex-start; gap: var(--sp-3); margin-bottom: var(--sp-3); }
 .dhead h2 { outline-offset: 4px; overflow-wrap: anywhere; }
+.drawer th, .drawer td { padding: var(--sp-1) var(--sp-2); }
+.drawer td.lbl { max-width: 18ch; white-space: normal; }
+.drawer th { white-space: normal; vertical-align: bottom; }
 .drawer .grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--gap-card); }
 button.linklike { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; }
 tr.clickable { cursor: pointer; }
@@ -1535,6 +1538,9 @@ const GLOSSARY = {
   output: ["Tokens", "Tokens the model wrote, reasoning included."],
   cache_read: ["Tokens", "Input tokens served from the prompt cache, which is earlier context replayed."],
   cache_write: ["Tokens", "Input tokens written to the prompt cache so later steps can reuse them."],
+  cache_read_share: ["Tokens", "Cache read divided by input, cache read and cache write: how much of what the model read came from the cache."],
+  chars: ["Tokens", "Characters in the file, averaged over the sessions shown."],
+  est_tokens: ["Tokens", "Estimate of the file in tokens: characters divided by 4."],
   part: ["Tokens", "Which kind of token: input, output, cache read or cache write."],
   label_input: ["Tokens", "Input of a step: the new context since the step before."],
   label_output: ["Tokens", "Output of a step, reasoning included."],
@@ -1566,6 +1572,8 @@ const GLOSSARY = {
   skill: ["Tools and skills", "Name of a skill, as it is listed in the setup."],
   via_tool: ["Tools and skills", "Uses where the agent chose the skill and started it through the Skill tool."],
   via_slash: ["Tools and skills", "Uses where you started the skill by typing its slash command."],
+  used_share: ["Tools and skills", "Sessions used divided by sessions loaded: how often the loaded item was actually used."],
+  file: ["Setups", "An instruction file, as it was named when it was loaded."],
   sessions_loaded: ["Tools and skills", "Sessions in which the item was loaded, which means it was available."],
   sessions_used: ["Tools and skills", "Sessions in which the loaded item was actually used."],
   kind: ["Tools and skills", "What the item is: a skill or an MCP server."],
@@ -1671,7 +1679,7 @@ function sqlExamples(text) { return [...String(text).matchAll(SQL_EXAMPLE)].map(
 const SQL_KEY = "tracker.sql";
 function showSql() {
   setCurrent("sql"); page = null; ++gen;
-  const ta = el("textarea"), out = el("div"), run = el("button", "btn primary", "Run"), lab = el("label", "", "SQL statement");
+  const ta = el("textarea"), out = el("div", "pbody", el("p", "mute", "Run a query to see its rows here.")), run = el("button", "btn primary", "Run"), lab = el("label", "note", "SQL statement");
   const saved = (() => { try { return sessionStorage.getItem(SQL_KEY); } catch (e) { return null; } })();
   ta.id = "sql"; ta.spellcheck = false; ta.rows = 8;
   ta.value = saved || "SELECT name AS tool, COUNT(*) AS calls FROM tool_calls GROUP BY name ORDER BY calls DESC";
@@ -1693,7 +1701,7 @@ function showSql() {
   };
   run.onclick = go;
   ta.onkeydown = e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); go(); } };
-  const ex = el("div", "row"), guide = el("details", "guide"), pre = el("pre", "", "Loading"), exLabel = el("span", "lbl", "Examples");
+  const ex = el("div", "tools"), guide = el("details", "guide"), pre = el("pre", "", "Loading"), exLabel = el("span", "lbl", "Examples");
   guide.append(el("summary", "", "Schema guide"), pre);
   fetch("/api/schema").then(r => r.json()).then(d => {
     if (d.error) throw new Error(d.error);
@@ -1701,7 +1709,9 @@ function showSql() {
     sqlExamples(d.text).forEach(e => { const b = el("button", "btn", e.label); b.type = "button"; b.onclick = () => { ta.value = e.sql; keep(); ta.focus(); }; ex.append(b); });
     if (!ex.children.length) ex.hidden = exLabel.hidden = true;
   }).catch(e => { pre.textContent = "The schema guide could not be loaded: " + e; ex.hidden = exLabel.hidden = true; });
-  return showView("SQL", guide, exLabel, ex, lab, ta, el("div", "row", run, el("span", "note", "One read-only SELECT or WITH statement, up to 5,000 rows, 30 s")), out);
+  const card = (title, ...kids) => el("section", "panel w-full", el("div", "phead", el("div", "ptitle", el("h2", "", title))), ...kids);
+  const query = card("Query", el("div", "pbody", exLabel, ex, lab, ta), foot([el("span", "note", "One read-only SELECT or WITH statement, up to 5,000 rows, 30 s. Ctrl or Command and Enter runs it.")], [run]));
+  return showView("SQL", guide, el("div", "grid", query, card("Results", out)));
 }
 
 function showSelftest() {

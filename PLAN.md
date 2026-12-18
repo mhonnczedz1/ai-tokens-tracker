@@ -1173,12 +1173,12 @@ Snippets for `browser_evaluate` (each must return `[]`):
 - [ ] UR-3.6 Human checkpoint: tokens, then time, then loaded and used. Then a commit.
 
 ##### UR-4: other pages, in order of value
-- [ ] UR-4.1 Models. Check: the per-day sums equal the `By model` tokens, with and without the model filter; the cache share is in [0, 1].
-- [ ] UR-4.2 Tools and skills. Check: the `test_query.py` rows gain `used_share` (reason: a column was added); used_share = used / loaded.
-- [ ] UR-4.3 Setups. Check: both overhead panels return equal rows; `test_steps.py` passes unchanged; est_tokens = chars / 4.
-- [ ] UR-4.4 Projects. Check: the per-day sums equal the share's tokens; project names are short.
-- [ ] UR-4.5 Work. Check: on every row, tokens = input + output + cache read + cache write; the UI-2.3 model check passes.
-- [ ] UR-4.6 Drawer and SQL. Check: the UI-3.4 tests pass; the drawer opens, Esc closes it, focus returns; a SQL example runs; snippet A.
+- [x] UR-4.1 (Models: share and a new `Tokens per day by model` side by side, then `By model` with `tokens` and `cache_read_share`, ordered by tokens; per-day sums equal By model tokens model by model at three settings; cache share is between 0 and 1) Models. Check: the per-day sums equal the `By model` tokens, with and without the model filter; the cache share is in [0, 1].
+- [x] UR-4.2 (Loaded vs used first in both Tools and MCP and Skills, with `used_share` shown as a percent; `test_query.py` rows gained `used_share` because a column was added) Tools and skills. Check: the `test_query.py` rows gain `used_share` (reason: a column was added); used_share = used / loaded.
+- [x] UR-4.3 (Setups: the overhead panel is copied in beside a new `Instruction files` panel, and the Activities original is hidden; both overhead panels return equal rows; est_tokens is chars over 4; `test_steps.py` passes unchanged) Setups. Check: both overhead panels return equal rows; `test_steps.py` passes unchanged; est_tokens = chars / 4.
+- [x] UR-4.4 (Projects: share and `Tokens per day by project` side by side, then By project; per-day sums equal the share's tokens project by project) Projects. Check: the per-day sums equal the share's tokens; project names are short.
+- [x] UR-4.5 (Work: the two labeling tables sit under a section, `By subagent type` is a share with tokens; each row's tokens are the four kinds added up; the model filter check still passes) Work. Check: on every row, tokens = input + output + cache read + cache write; the UI-2.3 model check passes.
+- [x] UR-4.6 (SQL page is a Query card with Run in its footer and a Results card, with the schema guide collapsed above; the session drawer's tables wrap so the Turns table no longer clips its last column; the drawer opens, Escape closes it and focus returns to the opener; snippet A returns [] on both) Drawer and SQL. Check: the UI-3.4 tests pass; the drawer opens, Esc closes it, focus returns; a SQL example runs; snippet A.
 - [ ] UR-4.7 Human checkpoint per page. Then a commit.
 - [x] UR-4.8 (built early, at the user's request) Reference page: a `GLOSSARY` of about 70 column definitions in `index.html`, a Filters and options table (with the pages that use each filter), a Pages list, and a search box. `serve.panel_columns` plans every visible panel with `LIMIT 0`, and `GET /api/columns` fills the "Shown on" column. Every column header, tile label and share header now shows its definition on hover. Check: `test_ui.py` fails if a visible panel shows a column with no definition (so UR-3 and UR-4 must add definitions for each new column), or if a definition is for a column nobody shows; every filter variable is described; `test_serve.py` checks the endpoint (run by the user after a restart).
 

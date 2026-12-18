@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Manual check of the Overview and Work pages (tokens, mix, work groups, loaded and used) on real transcripts. Imports them into a temp database, runs every panel of
+"""Manual check of the Overview, Work, Models, Projects, Setups and Tools and skills panels on real transcripts. Imports them into a temp database, runs every panel of
 Overview and the Work page at the defaults (all time) and for Last 30 days, and prints only: pass or fail per invariant,
 row counts, and seconds per panel. Never prints names, paths, commands, or text.
 
@@ -64,7 +64,7 @@ try:
             i = r["columns"].index(name)
             return [row[i] for row in r["rows"]]
 
-        titles = [(d["name"], p["title"]) for d in cfg["dashboards"] if d["name"] in ("Overview", "Activities", "Subagents") for p in d["panels"]]
+        titles = [(d["name"], p["title"]) for d in cfg["dashboards"] if d["name"] in ("Overview", "Activities", "Subagents", "Models", "Projects", "Setups", "Tools and MCP", "Skills") for p in d["panels"]]
         res = {}
         for d, title in titles:
             try:
@@ -97,6 +97,23 @@ try:
               "mcp_servers_loaded": len(lv_m["rows"]), "mcp_servers_used": sum(1 for r in lv_m["rows"] if r[2] > 0)})
         check("Loaded but not used is exactly the rows with no sessions used", len(res[("Overview", "Loaded but not used")]["rows"]) ==
               sum(1 for r in lv_s["rows"] if r[2] == 0) + sum(1 for r in lv_m["rows"] if r[2] == 0))
+        bm, pdm = res[("Models", "By model")], res[("Models", "Tokens per day by model")]
+        want = {r[0]: r[bm["columns"].index("tokens")] for r in bm["rows"]}
+        got = {}
+        for _, m, tk in pdm["rows"]:
+            got[m] = got.get(m, 0) + tk
+        check("Tokens per day by model sums to By model tokens, model by model", got == want and want)
+        check("By model tokens sum to Totals.tokens", sum(want.values()) == tot["tokens"])
+        spj, ppd = res[("Projects", "Share by project")], res[("Projects", "Tokens per day by project")]
+        pw = {}
+        for r in spj["rows"]:  # two projects can share a short name, so add them up
+            pw[r[0]] = pw.get(r[0], 0) + r[spj["columns"].index("tokens")]
+        pg = {}
+        for _, pr, tk in ppd["rows"]:
+            pg[pr] = pg.get(pr, 0) + tk
+        check("Tokens per day by project sums to the share's tokens, project by project", pg == pw and pw)
+        check("Setups overhead panel equals the Activities one", res[("Setups", "Session start overhead (estimate)")]["rows"] == res[("Activities", "Session start overhead (estimate)")]["rows"])
+        check("cache read share stays between 0 and 1", all(v is None or 0 <= v <= 1 for v in col(bm, "cache_read_share")))
         slow = sorted(((s, k[0] + "/" + k[1]) for k, (r, s) in cache.items()), reverse=True)
         print("   seconds per panel (slowest first, panel titles only):")
         for s, k in slow:

@@ -64,11 +64,11 @@ try:
     check("Usage per setup has one row per setup and name", code == 0 and len(rows) == 3
           and {(r["kind"], r["name"], r["calls"]) for r in rows} == {("skill", "demo-skill", 1), ("mcp", "demo_server", 1), ("mcp", "solo", 1)}, rows)
     code, rows = call(panel="Skills/Loaded vs used")
-    check("Skills Loaded vs used counts sessions", rows == [{"skill": "d-skill", "sessions_loaded": 1, "sessions_used": 0},
-          {"skill": "demo-skill", "sessions_loaded": 1, "sessions_used": 1}, {"skill": "other-skill", "sessions_loaded": 1, "sessions_used": 0}], rows)
+    check("Skills Loaded vs used counts sessions", rows == [{"skill": "d-skill", "sessions_loaded": 1, "sessions_used": 0, "used_share": 0.0},
+          {"skill": "demo-skill", "sessions_loaded": 1, "sessions_used": 1, "used_share": 1.0}, {"skill": "other-skill", "sessions_loaded": 1, "sessions_used": 0, "used_share": 0.0}], rows)
     code, mc = call(panel="Tools and MCP/Loaded vs used")
-    check("MCP Loaded vs used values", mc == [{"server": "demo_server", "sessions_loaded": 1, "sessions_used": 1, "calls": 1},
-                                              {"server": "solo", "sessions_loaded": 1, "sessions_used": 1, "calls": 1}], mc)
+    check("MCP Loaded vs used values", mc == [{"server": "demo_server", "sessions_loaded": 1, "sessions_used": 1, "used_share": 1.0, "calls": 1},
+                                              {"server": "solo", "sessions_loaded": 1, "sessions_used": 1, "used_share": 1.0, "calls": 1}], mc)
     wc = sqlite3.connect(db)  # uses of items no session listed, plus a repeat use in one session
     wc.execute("INSERT INTO tool_calls(tool_use_id, session_id, ts, name, kind, mcp_server, mcp_tool) VALUES ('g1', 'sessA', 1, 'mcp__ghost__x', 'mcp', 'ghost', 'x')")
     wc.execute("INSERT INTO tool_calls(tool_use_id, session_id, ts, name, kind, mcp_server, mcp_tool) VALUES ('g2', 'sessA', 2, 'mcp__demo_server__s', 'mcp', 'demo_server', 's')")
