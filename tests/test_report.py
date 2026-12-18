@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks time math and the report command against the synthetic transcript tree.
 
-Run from the repo root: python3 -I tracker/tests/test_report.py
+Run from the repo root: python3 -I tests/test_report.py
 """
 import os
 import shutil

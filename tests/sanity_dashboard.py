@@ -2,7 +2,7 @@
 """Manual check on real transcripts: the dashboard Overview totals must equal the report totals.
 Imports into a temp database, serves it on a free local port, and prints aggregates only.
 
-Run from the repo root: python3 -I tracker/tests/sanity_dashboard.py [source-dir]
+Run from the repo root: python3 -I tests/sanity_dashboard.py [source-dir]
 """
 import json
 import os

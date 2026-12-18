@@ -2,7 +2,7 @@
 """Manual check of step classification on real transcripts. Imports them into a temp database and prints aggregates only
 (counts, shares, sums, seconds, activity ids). Never prints names, paths, commands, or text.
 
-Run from the repo root: python3 -I tracker/tests/sanity_steps.py [source-dir]
+Run from the repo root: python3 -I tests/sanity_steps.py [source-dir]
 The temporary database is deleted at the end.
 """
 import os

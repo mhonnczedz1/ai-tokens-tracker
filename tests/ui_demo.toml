@@ -1,5 +1,5 @@
 # Demo dashboards with one panel of each kind. Used by test_ui.py and the UI-1 checkpoint:
-#   TRACKER_DASHBOARDS=tracker/tests/ui_demo.toml python3 tracker/src/tracker.py serve
+#   TRACKER_DASHBOARDS=tests/ui_demo.toml python3 src/tracker.py serve
 # Every panel obeys the Period, Project, and Model filters.
 
 [[dashboards]]

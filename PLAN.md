@@ -1,6 +1,6 @@
-# ai_agent_tracker: spec, plan, tracker
+# AI Tokens Tracker: spec, plan, tracker
 
-Status: Phases 1 to 4 and Phase 5b (step-level classification) done and committed on `main`. Phase 5 (MCP server) was dropped by the user. Phase 6 (UI upgrade) is in progress on branch `tracker-ui`: UI-1 is built and uncommitted, waiting for the human checkpoint UI-1.7; UI-2 to UI-5 are not started. An unplanned Explore 3D page is built and tested (EX-1 to EX-3) with labels, docs, and a checkpoint open (EX-4 to EX-6); see its section. Remaining after that: merge `tracker-ui`.
+Status: Phases 1 to 7 are done and merged (Phase 5, the MCP server, was dropped by the user). Phase 8 (release as a standalone open source repo) is in progress: repo split, demo data, LICENSE, README and screenshots are done and committed. Not yet done by the user: choose the remote, set the real clone URL in the README, and run `tests/test_serve.py` (needs sockets). This file was written when the tracker lived in a `tracker/` folder of another repo, so older sections say `tracker/src` where the folder is now `src`.
 
 ## Intent and why
 People tune their AI coding agent setup (skills, plugins, MCP servers, CLAUDE.md, model, effort) without numbers. This tool is "Splunk for agent logs": it turns local agent transcripts into clean, queryable data (tokens, time, tool calls, MCP calls, skill use) so the user can compare setups themselves. The tool reports facts. It never judges a setup.
@@ -28,7 +28,7 @@ People tune their AI coding agent setup (skills, plugins, MCP servers, CLAUDE.md
 
 ## Constraints
 - Python 3.11+ stdlib only (`sqlite3`, `json`, `tomllib`, `http.server`, `argparse`). macOS system Python is 3.9, which has no `tomllib`, so 3.11+ is required (user confirmed) and older versions exit with a clear message.
-- Lives in a self-contained `tracker/` folder of the public `claude-code-setup` repo. That repo's rules apply: no personal paths, project names, or internal service names in sources, tests, or docs; public domains only.
+- Public repo. No personal paths, project names, or internal service names in sources, tests, docs, or screenshots; public domains only. (Until Phase 8 it lived in a `tracker/` folder of the `claude-code-setup` repo.)
 - Test fixtures are synthetic transcripts built in code with generic text. Never copy real transcript lines.
 - Sanity checks against real logs print aggregates only (counts, totals, ratios, public model names). Never names, paths, or text.
 - Repo test style: standalone scripts, `python3 -I tracker/tests/test_x.py`, print `ok` / `FAIL` per case, exit 1 on failure. Paths overridden by env vars so tests never touch real state (same pattern as `CLAUDE_ATTN_DIR`).
@@ -1201,6 +1201,22 @@ Snippets for `browser_evaluate` (each must return `[]`):
 1. Commit the Explore 3D work before UR-1: yes, done (separate commit on `main`).
 2. Replace `Overview/Work types` with `Work groups` on Overview: yes (hidden, not deleted).
 3. Storing the subagent listing so "subagents loaded but unused" can be answered: later, not in this phase.
+
+### Phase 8: release as open source
+
+#### Intent and why
+Make the tracker something a stranger can find, understand, try, and trust. The user's decisions: its own repo (history kept, scan found no personal data), MIT license, title "AI Tokens Tracker", a LICENSE and a demo data script, no CONTRIBUTING or SECURITY files. The README must say loudly that it works with Claude Code only for now.
+
+#### Plan and tracker
+- [x] OS-1 New repo folder `ai-tokens-tracker` from the `tracker/` history (filter-branch); old repo untouched, nothing pushed.
+- [x] OS-2 `tools/make_demo.py`: seeded fake transcripts (4 projects, 3 models, MCP, skills, subagents, two setups); `tests/test_demo.py` checks determinism and import.
+- [x] OS-3 LICENSE (MIT), `.gitignore`, paths in tests fixed for the new root.
+- [x] OS-4 README rewritten (pitch, Claude Code only notice, quick start, how it works, pages, privacy, agent use, limitations, why it is tied to Claude Code, tests); the old README is now `docs/reference.md`.
+- [x] OS-5 Screenshots in `docs/screenshots/`: overview, overview-light, explore-3d-iso, explore-3d-top, models, setups, compare. Taken in Chrome at 1440 wide from the demo data (the user started the demo server because this environment cannot bind ports).
+- [x] OS-6 Final checks: socket-free suites pass; scan found personal info only in the LICENSE copyright line (intended); every README link and image resolves; committed. `test_serve.py` not run here.
+
+#### Resolved questions (user)
+Standalone repo; MIT; name "AI Tokens Tracker"; extras: LICENSE and demo data script, README only otherwise.
 
 ### Later, not planned in detail
 - Other agents via `tracker add` (write one usage row: agent, session, model, tokens, timestamps).

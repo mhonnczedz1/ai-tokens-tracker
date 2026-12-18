@@ -2,7 +2,7 @@
 """Manual check on real transcripts. Reads the source dir, writes only to a temp database,
 and prints aggregates only (counts, totals, ratios, model names).
 
-Run from the repo root: python3 -I tracker/tests/sanity_real.py [source-dir]
+Run from the repo root: python3 -I tests/sanity_real.py [source-dir]
 """
 import json
 import os

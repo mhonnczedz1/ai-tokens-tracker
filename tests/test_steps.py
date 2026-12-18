@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks step classification: rules file, call matching, proxies, token labels, time, DB writes, and the import hint.
 
-Run from the repo root: python3 -I tracker/tests/test_steps.py
+Run from the repo root: python3 -I tests/test_steps.py
 """
 import json
 import os

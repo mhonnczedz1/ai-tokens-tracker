@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the tracker import against a synthetic transcript tree.
 
-Run from the repo root: python3 -I tracker/tests/test_ingest.py
+Run from the repo root: python3 -I tests/test_ingest.py
 """
 import os
 import shutil

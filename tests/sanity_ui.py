@@ -3,7 +3,7 @@
 Overview and the Work page at the defaults (all time) and for Last 30 days, and prints only: pass or fail per invariant,
 row counts, and seconds per panel. Never prints names, paths, commands, or text.
 
-Run from the repo root: python3 -I tracker/tests/sanity_ui.py [source-dir]
+Run from the repo root: python3 -I tests/sanity_ui.py [source-dir]
 The temporary database is deleted at the end.
 """
 import datetime

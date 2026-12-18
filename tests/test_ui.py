@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Socket-free and browser-free checks of the dashboard UI: config schema, panel SQL on the fixtures, HTML sanity,
-the format cases, and contrast. Run from the repo root: python3 -I tracker/tests/test_ui.py
+the format cases, and contrast. Run from the repo root: python3 -I tests/test_ui.py
 """
 import json
 import os

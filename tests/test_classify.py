@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks setup snapshots, work type classification, the Skills filter, and the version 1 to 2 upgrade.
 
-Run from the repo root: python3 -I tracker/tests/test_classify.py
+Run from the repo root: python3 -I tests/test_classify.py
 """
 import os
 import re

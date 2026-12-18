@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks `tracker query` and SCHEMA.md against the synthetic transcript tree.
 
-Run from the repo root: python3 -I tracker/tests/test_query.py
+Run from the repo root: python3 -I tests/test_query.py
 """
 import io
 import json

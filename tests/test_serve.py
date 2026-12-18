@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the dashboard server against the synthetic transcript tree.
 
-Run from the repo root: python3 -I tracker/tests/test_serve.py
+Run from the repo root: python3 -I tests/test_serve.py
 """
 import http.client
 import json
