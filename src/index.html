@@ -166,6 +166,10 @@ textarea { width: 100%; height: 120px; font: 13px ui-monospace, Menlo, monospace
 .e3d-canvas { display: block; width: 100%; height: 520px; cursor: grab; touch-action: none; }
 .e3d-canvas.drag { cursor: grabbing; }
 .e3d-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; margin-top: 8px; font-size: 13px; color: var(--text-muted); align-items: center; }
+.e3d-views { position: absolute; top: 20px; right: 20px; display: flex; gap: 4px; }
+.e3d-views .btn { padding: 2px 8px; font-size: 12px; background: var(--surface); }
+.e3d-views .btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+.e3d-hint { margin: 6px 0 0; font-size: 12px; }
 .e3d-leg { display: inline-flex; align-items: center; gap: 8px; }
 .e3d-leg canvas { display: block; width: 120px; height: 10px; border-radius: 3px; border: 1px solid var(--border); }
 </style></head><body>
@@ -428,6 +432,53 @@ function foldSeries(D) {
   const other = { name: "Other", label: "Other", unit: rest[0].unit, vals: D.days.map((_, i) => rest.reduce((a, x) => a + x.vals[i], 0)) };
   other.total = other.vals.reduce((a, b) => a + b, 0);
   return { days: D.days, series: [...top, other] };
+}
+// Explore 3D helpers. Time is lopsided, so color follows its square root (a linear scale leaves all but the top cell pale).
+const CAM_MIN = 0.25, CAM_MAX = 12, TOP_PITCH = 1.4;
+function heatT(sec, max) { return max > 0 && sec > 0 ? Math.min(1, Math.sqrt(sec / max)) : 0; }
+const HEAT_LIGHT = [[237, 248, 177], [127, 205, 187], [44, 127, 184], [37, 52, 148], [8, 29, 88]];
+const HEAT_DARK = [[68, 1, 84], [59, 82, 139], [33, 145, 140], [94, 201, 98], [253, 231, 37]];
+function heatRgb(t, dark) {
+  const stops = dark ? HEAT_DARK : HEAT_LIGHT, x = Math.max(0, Math.min(1, t || 0)) * (stops.length - 1);
+  const i = Math.min(stops.length - 2, Math.floor(x)), f = x - i;
+  return stops[i].map((v, k) => Math.round(v + (stops[i + 1][k] - v) * f));
+}
+function inkFor(rgb) { return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2] > 140 ? "#111" : "#fff"; }
+// The cell with the most time (the first one on a tie); -1 when no cell has any.
+function topCell(cells) {
+  let best = -1, max = 0;
+  cells.forEach((c, i) => { if ((c[4] || 0) > max) { max = c[4]; best = i; } });
+  return best;
+}
+// Axis labels. fitLabel keeps as much of a name as fits in maxPx (measure gives a string's width). nudgeLabel finds a spot that touches
+// no placed box: the label's own spot, then pushed outward (dir is -1 for a label that runs left, 1 for right, 0 for none) in steps of 8 px.
+// A label is never moved up or down, because beside the wrong row it would point at the wrong cell. Null when nothing is free.
+function fitLabel(text, maxPx, measure) {
+  if (measure(text) <= maxPx) return text;
+  let lo = 1, hi = text.length - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (measure(text.slice(0, mid) + "...") <= maxPx) lo = mid; else hi = mid - 1; }
+  const cut = text.slice(0, lo) + "...";
+  return cut.length >= text.length ? text : cut;
+}
+const boxesHit = (a, b, pad) => a.x < b.x + b.w + pad && b.x < a.x + a.w + pad && a.y < b.y + b.h + pad && b.y < a.y + a.h + pad;
+function nudgeLabel(placed, box, dir) {
+  for (const dx of dir ? [0, 8, 16, 24] : [0]) { const t = { x: box.x + dir * dx, y: box.y, w: box.w, h: box.h }; if (!placed.some(p => boxesHit(p, t, 1))) return t; }
+  return null;
+}
+// An axis seen edge-on (a side view) has its labels piled in one spot: a step along it covers under a third of a cell on screen.
+const edgeOn = (a, b, scale) => Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.3 * scale;
+// Named camera angles. Yaw 0 faces the chart from the front (the X labels along the bottom); the side views sit at the lowest pitch the drag allows.
+const E3D_VIEWS = [["iso", "Iso", 0.72, 0.56], ["top", "Top", 0, 1.56], ["front", "Front", 0, 0.15], ["right", "Right", Math.PI / 2, 0.15], ["back", "Back", Math.PI, 0.15], ["left", "Left", -Math.PI / 2, 0.15]];
+// The view the camera is at (within a small tolerance, turns of a full circle count as the same), or "" between views.
+function viewAt(yaw, pitch) {
+  const turn = a => Math.abs(Math.atan2(Math.sin(a), Math.cos(a)));
+  const v = E3D_VIEWS.find(([, , y, p]) => turn(yaw - y) < 0.03 && Math.abs(pitch - p) < 0.03);
+  return v ? v[0] : "";
+}
+// Zoom by f around the cursor p, keeping the scene point under it fixed. c0 is the screen center before panning.
+function zoomAt(cam, p, c0, f) {
+  const z = Math.max(CAM_MIN, Math.min(CAM_MAX, cam.zoom * f)), k = z / cam.zoom;
+  return { zoom: z, panX: (p[0] - c0[0]) - (p[0] - c0[0] - cam.panX) * k, panY: (p[1] - c0[1]) - (p[1] - c0[1] - cam.panY) * k };
 }
 /* state:end */
 
@@ -872,16 +923,7 @@ function shadeHex(hex, f) {
     Math.min(255, Math.max(0, Math.round(b * f))) + ")";
 }
 
-function heatColor(t, dark) {
-  const stops = dark
-    ? [[51, 65, 85], [2, 132, 199], [59, 130, 246], [139, 92, 246], [245, 158, 11]]
-    : [[203, 213, 225], [56, 189, 248], [37, 99, 235], [124, 58, 237], [217, 119, 6]];
-  const x = Math.max(0, Math.min(1, t)) * (stops.length - 1);
-  const i = Math.min(stops.length - 2, Math.floor(x)), f = x - i;
-  const a = stops[i], b = stops[i + 1];
-  return "rgb(" + Math.round(a[0] + (b[0] - a[0]) * f) + "," +
-    Math.round(a[1] + (b[1] - a[1]) * f) + "," + Math.round(a[2] + (b[2] - a[2]) * f) + ")";
-}
+function heatColor(t, dark) { return "rgb(" + heatRgb(t, dark).join(",") + ")"; }
 
 function pointInPoly(px, py, pts) {
   let inside = false;
@@ -900,7 +942,7 @@ function showExplore3d(q) {
   let xDim = validDim(qp.get("x")) ? qp.get("x") : "work_group";
   let yDim = validDim(qp.get("y")) ? qp.get("y") : "model";
   let limit = ["8", "10", "12", "20"].includes(qp.get("limit")) ? qp.get("limit") : "10";
-  let yaw = 0.72, pitch = 0.56, zoom = 1, panX = 0, panY = 0, dragMode = "rotate", asTable = false, lastData = null, hitList = [], hoverIdx = -1, selCell = null;
+  let yaw = 0.72, pitch = 0.56, zoom = 1, panX = 0, panY = 0, dragMode = "rotate", asTable = false, lastData = null, hitList = [], hoverIdx = -1, selCell = null, base = [0, 0], hitLabels = [];
 
   const xSel = el("select"), ySel = el("select"), limSel = el("select");
   E3D_DIMS.forEach(([v, l]) => {
@@ -911,18 +953,17 @@ function showExplore3d(q) {
   xSel.value = xDim; ySel.value = yDim; limSel.value = limit;
 
   const swapBtn = el("button", "btn", "Swap X / Y"); swapBtn.type = "button";
-  const modeBtn = el("button", "btn", "Pan: Off"); modeBtn.type = "button"; modeBtn.setAttribute("aria-pressed", "false");
+  const modeBtn = el("button", "btn", "Drag: Rotate"); modeBtn.type = "button"; modeBtn.setAttribute("aria-pressed", "false");
   const zoomIn = el("button", "btn", "+"); zoomIn.type = "button"; zoomIn.setAttribute("aria-label", "Zoom in");
-  const zoomOut = el("button", "btn", "-"); zoomOut.type = "button"; zoomOut.setAttribute("aria-label", "Zoom out");
-  const topBtn = el("button", "btn", "Top view"); topBtn.type = "button";
-  const resetCam = el("button", "btn", "Reset view"); resetCam.type = "button";
+  const zoomOut = el("button", "btn", "\u2212"); zoomOut.type = "button"; zoomOut.setAttribute("aria-label", "Zoom out");
+    const resetCam = el("button", "btn", "Reset view"); resetCam.type = "button";
   const tblBtn = el("button", "btn", "Table"); tblBtn.type = "button"; tblBtn.setAttribute("aria-pressed", "false");
 
   const bar = el("div", "e3d-bar",
     field("X axis", xSel, true, "e3d-x"), field("Y axis", ySel, true, "e3d-y"),
     el("div", "field", el("span", "lbl", " "), swapBtn),
     field("Per axis", limSel, true, "e3d-lim"),
-    el("div", "field", el("span", "lbl", "View"), el("div", "pctrl", modeBtn, zoomIn, zoomOut, topBtn, resetCam, tblBtn)));
+    el("div", "field", el("span", "lbl", "View"), el("div", "pctrl", modeBtn, zoomIn, zoomOut, resetCam, tblBtn)));
 
   const stage = el("div", "e3d-stage");
   const canvas = el("canvas", "e3d-canvas"); canvas.tabIndex = 0; canvas.setAttribute("role", "img"); canvas.setAttribute("aria-label", "3D token chart, loading");
@@ -931,11 +972,19 @@ function showExplore3d(q) {
   const tblWrap = el("div"); tblWrap.hidden = true;
   const legCan = el("canvas"), legMax = el("span", "", "0s");
   legCan.width = 120; legCan.height = 10;
-  const leg = el("span", "e3d-leg", el("span", "", "Time: 0s"), legCan, legMax);
-  const foot = el("div", "e3d-foot",
-    el("span", "", "Height = Total tokens; Color = Time spent. Scroll to zoom, Shift+drag or right-drag to pan."),
-    leg);
-  stage.append(canvas, tipBox, tblWrap, foot);
+  const leg = el("span", "e3d-leg", el("span", "", "Time (square-root scale): 0s"), legCan, legMax);
+  const note = el("span", "");
+  const foot = el("div", "e3d-foot", note, leg);
+  const hint = el("p", "mute e3d-hint", "Drag to rotate. Right-drag or Shift-drag to pan. Scroll or pinch to zoom at the pointer. Double-click to reset. On a touch screen, use two fingers to zoom and pan.");
+  const views = el("div", "e3d-views"); views.setAttribute("role", "group"); views.setAttribute("aria-label", "Camera angle");
+  const viewBtns = E3D_VIEWS.map(([key, name, y, p]) => {
+    const b = el("button", "btn", name); b.type = "button"; b.setAttribute("aria-pressed", "false");
+    b.setAttribute("aria-label", key === "iso" ? "Angled view" : key === "top" ? "View from the top" : "View from the " + key);
+    b.onclick = () => { yaw = y; pitch = p; draw(); };
+    views.append(b); return [key, b];
+  });
+  const markView = () => { const k = viewAt(yaw, pitch); viewBtns.forEach(([key, b]) => b.setAttribute("aria-pressed", String(key === k))); };
+  stage.append(canvas, views, tipBox, tblWrap, foot, hint);
 
   const e3dHash = () => {
     const base = hashFor("explore-3d"), [p, qs] = base.split("?");
@@ -945,6 +994,7 @@ function showExplore3d(q) {
   };
 
   function draw() {
+    markView();
     if (!lastData || asTable) return;
     const dpr = window.devicePixelRatio || 1, rect = canvas.getBoundingClientRect();
     const W = Math.max(320, Math.round(rect.width)), H = Math.max(360, Math.round(rect.height));
@@ -959,6 +1009,7 @@ function showExplore3d(q) {
     const colMute = cs.getPropertyValue("--text-muted").trim() || "#666";
     const colBorder = cs.getPropertyValue("--border").trim() || "#ddd";
     const colSurf2 = cs.getPropertyValue("--surface-2").trim() || "#eee";
+    const colSurf = cs.getPropertyValue("--surface").trim() || "#fff";
 
     const xs = lastData.x_labels, ys = lastData.y_labels, nx = xs.length, ny = ys.length;
     if (!nx || !ny || !lastData.cells.length) {
@@ -970,13 +1021,22 @@ function showExplore3d(q) {
     const maxTok = Math.max(1, ...lastData.cells.map(c => c[2]));
     const maxSec = Math.max(1, ...lastData.cells.map(c => c[4] || 0));
     legMax.textContent = fmtDur(maxSec);
+    const top = pitch >= TOP_PITCH, best = topCell(lastData.cells);
+    const bestTxt = best < 0 ? "" : lastData.x_labels[lastData.cells[best][0]] + " / " + lastData.y_labels[lastData.cells[best][1]] + ", " + fmtDur(lastData.cells[best][4]);
+    const noteTxt = top
+      ? "Top view: color = time spent." + (bestTxt ? " Outlined square, the most time: " + bestTxt + "." : "")
+      : "Height = total tokens; color = time spent." + (bestTxt ? " Most time: " + bestTxt + "." : "");
     const lctx = legCan.getContext("2d");
     for (let x = 0; x < 120; x++) { lctx.fillStyle = heatColor(x / 119, dark); lctx.fillRect(x, 0, 1, 10); }
 
     const span = Math.max(nx, ny, 2);
-    const scale = (Math.min(W, H) * 0.52 / span) * zoom;
+    // From above the map fills the canvas; the tilted view keeps room for the pillars.
+    const diag = Math.hypot(nx, ny);
+    const scale = (top ? Math.max(20, Math.min(W - 220, H - 120) / diag) : Math.min(W, H) * 0.52 / span) * zoom;
     const maxZ = span * 0.72;
-    const cx = W * 0.5 + panX, cy = H * (pitch > 1.35 ? 0.5 : 0.62) + panY;
+    // The center slides from low (a tilted view needs room for the pillars) to middle (top view) as the camera tilts.
+    base = [W * 0.5, H * (0.62 - 0.12 * Math.max(0, Math.min(1, (pitch - 0.56) / 0.84)))];
+    const cx = base[0] + panX, cy = base[1] + panY;
     const cosY = Math.cos(yaw), sinY = Math.sin(yaw), cosP = Math.cos(pitch), sinP = Math.sin(pitch);
     const proj = (gx, gy, gz) => {
       const rx = gx * cosY - gy * sinY, ry = gx * sinY + gy * cosY;
@@ -997,29 +1057,91 @@ function showExplore3d(q) {
       ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
     }
 
-    // Z axis ticks on back-left corner
-    const corners = [[ox, oy], [ox + nx, oy], [ox + nx, oy + ny], [ox, oy + ny]];
-    let backCorner = corners[0];
-    corners.forEach(c => { if (proj(c[0], c[1], 0)[2] < proj(backCorner[0], backCorner[1], 0)[2]) backCorner = c; });
-    const zb = proj(backCorner[0], backCorner[1], 0), zt = proj(backCorner[0], backCorner[1], maxZ);
-    ctx.strokeStyle = colMute; ctx.beginPath(); ctx.moveTo(zb[0], zb[1]); ctx.lineTo(zt[0], zt[1]); ctx.stroke();
-    ctx.fillStyle = colMute; ctx.font = "11px system-ui, sans-serif"; ctx.textAlign = "right";
-    [0.25, 0.5, 0.75, 1].forEach(f => {
-      const p = proj(backCorner[0], backCorner[1], maxZ * f);
-      ctx.beginPath(); ctx.moveTo(p[0] - 4, p[1]); ctx.lineTo(p[0], p[1]); ctx.stroke();
-      ctx.fillText(fmtNum(maxTok * f), p[0] - 7, p[1] + 4);
-    });
+    // Z axis ticks on the back corner, drawn after the pillars so a tall one never covers them (height is hidden from above)
+    const drawZ = () => {
+      if (top) return;
+      const corners = [[ox, oy], [ox + nx, oy], [ox + nx, oy + ny], [ox, oy + ny]];
+      let backCorner = corners[0];
+      corners.forEach(c => { if (proj(c[0], c[1], 0)[2] < proj(backCorner[0], backCorner[1], 0)[2]) backCorner = c; });
+      const zb = proj(backCorner[0], backCorner[1], 0), zt = proj(backCorner[0], backCorner[1], maxZ);
+      ctx.strokeStyle = colMute; ctx.beginPath(); ctx.moveTo(zb[0], zb[1]); ctx.lineTo(zt[0], zt[1]); ctx.stroke();
+      ctx.fillStyle = colMute; ctx.font = "11px system-ui, sans-serif"; ctx.textAlign = "right";
+      [0.25, 0.5, 0.75, 1].forEach(f => {
+        const p = proj(backCorner[0], backCorner[1], maxZ * f);
+        ctx.beginPath(); ctx.moveTo(p[0] - 4, p[1]); ctx.lineTo(p[0], p[1]); ctx.stroke();
+        ctx.strokeStyle = colSurf; ctx.lineWidth = 3; ctx.lineJoin = "round"; ctx.strokeText(fmtNum(maxTok * f), p[0] - 7, p[1] + 4);
+        ctx.strokeStyle = colMute; ctx.lineWidth = 1; ctx.fillText(fmtNum(maxTok * f), p[0] - 7, p[1] + 4);
+      });
+    };
 
     // Axis labels along floor edges
-    const trim = s => s.length > 16 ? s.slice(0, 15) + "..." : s;
-    ctx.fillStyle = colText; ctx.font = "11px system-ui, sans-serif";
+    ctx.fillStyle = colText; ctx.font = "11px system-ui, sans-serif"; ctx.textAlign = "left";
+    const measure = t => ctx.measureText(t).width;
     const yEdge = proj(ox, oy + ny + 0.35, 0)[2] > proj(ox, oy - 0.35, 0)[2] ? oy + ny + 0.35 : oy - 0.35;
     const xEdge = proj(ox + nx + 0.35, oy, 0)[2] > proj(ox - 0.35, oy, 0)[2] ? ox + nx + 0.35 : ox - 0.35;
-    // Labels on the left of the floor centre run leftwards and the others rightwards, so the two edges' labels never meet at the front corner.
-    const midX = proj(ox + nx / 2, oy + ny / 2, 0)[0];
-    const put = (lbl, p) => { const left = p[0] < midX; ctx.textAlign = left ? "right" : "left"; ctx.fillText(trim(lbl), p[0] + (left ? -14 : 14), p[1] + 4); };
-    xs.forEach((lbl, i) => put(lbl, proj(ox + i + 0.5, yEdge, 0)));
-    ys.forEach((lbl, j) => put(lbl, proj(xEdge, oy + j + 0.5, 0)));
+    // Labels on the left of the floor centre run leftwards and the others rightwards. From above, labels on an edge that runs across
+    // the screen are centered on their column instead. Each name gets the room left up to the canvas edge, and a label that would touch
+    // another moves a line, or is left out (the note under the chart says so).
+    const midX = proj(ox + nx / 2, oy + ny / 2, 0)[0], midY = proj(ox + nx / 2, oy + ny / 2, 0)[1];
+    const across = (a, b) => top && Math.abs(b[1] - a[1]) < Math.abs(b[0] - a[0]) * 0.5;
+    const placed = [], labelHits = [];
+    let skipped = 0;
+    const put = (lbl, p, flat, i) => {
+      let text, x, cy;
+      // Every other one drops to a second line, so each name can use two columns of width.
+      if (flat) { text = fitLabel(lbl, Math.max(24, 2 * scale - 10), measure); x = p[0] - measure(text) / 2; cy = p[1] + (p[1] < midY ? -9 - 14 * (i % 2) : 9 + 14 * (i % 2)); }
+      else {
+        const left = p[0] < midX;
+        text = fitLabel(lbl, Math.max(40, left ? p[0] - 22 : W - p[0] - 22), measure);
+        x = left ? p[0] - 14 - measure(text) : p[0] + 14; cy = p[1];
+      }
+      const box = nudgeLabel(placed, { x, y: cy - 6, w: measure(text), h: 12 }, flat ? 0 : p[0] < midX ? -1 : 1);
+      if (!box) { skipped++; return; }
+      placed.push(box); labelHits.push({ box, full: lbl });
+      ctx.fillText(text, box.x, box.y + 10);
+    };
+    const keyed = [];
+    const axis = (names, dim, at) => {
+      const a = at(0.5), b = at(1.5);
+      if (!top && edgeOn(a, b, scale)) { keyed.push((E3D_DIMS.find(d => d[0] === dim) || [0, dim])[1] + ": " + names.join(", ")); return; }
+      const flat = across(a, b);
+      names.forEach((lbl, i) => put(lbl, at(i + 0.5), flat, i));
+    };
+    axis(xs, lastData.xd, i => proj(ox + i, yEdge, 0));
+    axis(ys, lastData.yd, j => proj(xEdge, oy + j, 0));
+    hitLabels = labelHits;
+    note.textContent = noteTxt
+      + (keyed.length ? " Not readable from this angle, in axis order: " + keyed.join("; ") + "." : "")
+      + (skipped ? " " + skipped + " label" + (skipped > 1 ? "s are" : " is") + " left out to avoid overlap. Zoom in or use the Table." : "");
+
+    if (top) {
+      // Map: full flat squares colored by time; a cell with no data is a dashed outline.
+      const byCell = new Map(lastData.cells.map((c, i) => [c[0] + "," + c[1], i])), mapHits = [];
+      const q = (x0, y0, x1, y1) => [proj(x0, y0, 0), proj(x1, y0, 0), proj(x1, y1, 0), proj(x0, y1, 0)];
+      const path = poly => { ctx.beginPath(); ctx.moveTo(poly[0][0], poly[0][1]); poly.slice(1).forEach(p => ctx.lineTo(p[0], p[1])); ctx.closePath(); };
+      ctx.setLineDash([3, 3]); ctx.strokeStyle = colMute; ctx.lineWidth = 0.8;
+      for (let xi = 0; xi < nx; xi++) for (let yi = 0; yi < ny; yi++) {
+        if (byCell.has(xi + "," + yi)) continue;
+        path(q(ox + xi + 0.06, oy + yi + 0.06, ox + xi + 0.94, oy + yi + 0.94)); ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      lastData.cells.forEach((c, idx) => {
+        const [xi, yi, tok, stp, sec] = c, poly = q(ox + xi, oy + yi, ox + xi + 1, oy + yi + 1);
+        const rgb = heatRgb(heatT(sec || 0, maxSec), dark), active = idx === hoverIdx || (selCell && selCell[0] === xi && selCell[1] === yi);
+        path(poly); ctx.fillStyle = "rgb(" + rgb.join(",") + ")"; ctx.fill();
+        ctx.strokeStyle = colSurf2; ctx.lineWidth = 1; ctx.stroke();
+        if (active) { path(poly); ctx.strokeStyle = colText; ctx.lineWidth = 1.8; ctx.stroke(); }
+        const w = Math.hypot(poly[1][0] - poly[0][0], poly[1][1] - poly[0][1]), h2 = Math.hypot(poly[3][0] - poly[0][0], poly[3][1] - poly[0][1]);
+        if (sec > 0 && w > 44 && h2 > 22) {
+          ctx.fillStyle = inkFor(rgb); ctx.font = (idx === best ? "bold " : "") + "11px system-ui, sans-serif"; ctx.textAlign = "center";
+          ctx.fillText(fmtDur(sec), (poly[0][0] + poly[2][0]) / 2, (poly[0][1] + poly[2][1]) / 2 + 4);
+        }
+        mapHits.push({ it: { idx, xi, yi, tok, stp, sec: sec || 0 }, polys: [poly], anchor: poly[0] });
+      });
+      // The most-time cell gets a light halo under a dark line, drawn last so neighbors never cover it, and it reads on any fill.
+      if (best >= 0) { path(mapHits[best].polys[0]); ctx.strokeStyle = colSurf; ctx.lineWidth = 6; ctx.stroke(); ctx.strokeStyle = colText; ctx.lineWidth = 2.5; ctx.stroke(); }
+      hitList = mapHits; return;
+    }
 
     // Depth-sorted 3D pillars
     const pad = 0.14;
@@ -1035,7 +1157,7 @@ function showExplore3d(q) {
       const x0 = ox + it.xi + pad, x1 = ox + it.xi + 1 - pad, y0 = oy + it.yi + pad, y1 = oy + it.yi + 1 - pad;
       const b = [proj(x0, y0, 0), proj(x1, y0, 0), proj(x1, y1, 0), proj(x0, y1, 0)];
       const t = [proj(x0, y0, it.h), proj(x1, y0, it.h), proj(x1, y1, it.h), proj(x0, y1, it.h)];
-      const baseCol = heatColor(it.sec / maxSec, dark);
+      const baseCol = heatColor(heatT(it.sec, maxSec), dark);
       const active = it.idx === hoverIdx || (selCell && selCell[0] === it.xi && selCell[1] === it.yi);
       const polys = [];
 
@@ -1056,9 +1178,20 @@ function showExplore3d(q) {
       ctx.strokeStyle = active ? colText : colBorder; ctx.lineWidth = active ? 1.8 : 0.6; ctx.stroke();
       newHits.push({ it, polys, anchor: t[0] });
     });
+    drawZ();
     hitList = newHits.reverse();
   }
 
+  function showTextTip(text, px, py) {
+    tipBox.replaceChildren(el("div", "", el("strong", "", text)));
+    tipBox.hidden = false; placeTip(px, py);
+  }
+  function placeTip(px, py) {
+    // px and py are canvas coordinates; the tip sits in the stage, and must never cover the pointer (it would fire a leave and flicker).
+    tipBox.style.pointerEvents = "none";
+    tipBox.style.left = Math.min(stage.clientWidth - 240, Math.max(8, canvas.offsetLeft + px + 16)) + "px";
+    tipBox.style.top = Math.max(8, canvas.offsetTop + py - 90) + "px";
+  }
   function showCellTip(it, px, py) {
     const share = lastData.total_tokens ? fmtPct(it.tok / lastData.total_tokens) : "0%";
     tipBox.replaceChildren(
@@ -1067,8 +1200,7 @@ function showExplore3d(q) {
       el("div", "", "Time: " + fmtDur(it.sec || 0) + " (" + fmtDurExact(it.sec || 0) + ")"),
       el("div", "exact", "Steps: " + exactNum(it.stp)));
     tipBox.hidden = false;
-    tipBox.style.left = Math.min(stage.clientWidth - 240, Math.max(8, px + 12)) + "px";
-    tipBox.style.top = Math.max(8, py - 24) + "px";
+    placeTip(px, py);
   }
 
   function renderTableView() {
@@ -1088,44 +1220,74 @@ function showExplore3d(q) {
       const res = await (await fetch("/api/explore3d?" + qs.toString())).json();
       if (myGen !== gen) return;
       if (res.error) return fail(res.error);
-      lastData = res; hoverIdx = -1; selCell = null; tipBox.hidden = true;
+      lastData = Object.assign(res, { xd: xDim, yd: yDim }); hoverIdx = -1; selCell = null; tipBox.hidden = true;
       canvas.setAttribute("aria-label", "3D token chart: " + res.x_labels.length + " by " + res.y_labels.length + ", total " + fmtNum(res.total_tokens) + " tokens.");
       if (asTable) renderTableView(); else draw();
     } catch (e) { if (myGen === gen) fail(e); }
   }
 
+  // Pointers: one drags (rotate, or pan with right/middle/Shift or the Drag toggle); two pinch to zoom and pan.
+  const ptrs = new Map();
   let drag = null;
+  const rel = e => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  const camOf = () => ({ zoom, panX, panY });
+  const setCam = c => { zoom = c.zoom; panX = c.panX; panY = c.panY; };
+  const startDrag = e => { drag = { x: e.clientX, y: e.clientY, yaw, pitch, panX, panY, pan: dragMode === "pan" || e.shiftKey || e.button === 1 || e.button === 2 }; };
+  const two = () => { const [a, b] = [...ptrs.values()]; return { d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, m: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] }; };
+  let pinch = null;
   canvas.onpointerdown = e => {
-    const pan = dragMode === "pan" || e.shiftKey || e.button === 1 || e.button === 2;
-    drag = { x: e.clientX, y: e.clientY, yaw, pitch, panX, panY, pan };
-    canvas.classList.add("drag"); canvas.setPointerCapture(e.pointerId);
+    ptrs.set(e.pointerId, rel(e)); canvas.setPointerCapture(e.pointerId); canvas.classList.add("drag");
+    if (ptrs.size === 2) { drag = null; pinch = two(); } else if (ptrs.size === 1) startDrag(e);
   };
   canvas.onpointermove = e => {
+    if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, rel(e));
+    if (pinch && ptrs.size === 2) {
+      const n = two();
+      setCam(zoomAt(camOf(), n.m, base, n.d / pinch.d));
+      panX += n.m[0] - pinch.m[0]; panY += n.m[1] - pinch.m[1];
+      pinch = n; tipBox.hidden = true; draw(); return;
+    }
     if (drag) {
       if (drag.pan) { panX = drag.panX + (e.clientX - drag.x); panY = drag.panY + (e.clientY - drag.y); }
-      else { yaw = drag.yaw + (e.clientX - drag.x) * 0.008; pitch = Math.max(0.15, Math.min(1.56, drag.pitch + (e.clientY - drag.y) * 0.006)); }
+      // Dragging right carries the front of the chart to the right, so the yaw goes down.
+      else { yaw = drag.yaw - (e.clientX - drag.x) * 0.008; pitch = Math.max(0.15, Math.min(1.56, drag.pitch + (e.clientY - drag.y) * 0.006)); }
       tipBox.hidden = true; draw(); return;
     }
-    const r = canvas.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
+    if (e.pointerType === "touch") return;
+    const [px, py] = rel(e);
     const hit = hitList.find(h => h.polys.some(p => pointInPoly(px, py, p)));
     const next = hit ? hit.it.idx : -1;
     if (next !== hoverIdx) { hoverIdx = next; draw(); }
-    if (hit) showCellTip(hit.it, px, py); else tipBox.hidden = true;
+    const lab = hit ? null : hitLabels.find(l => px >= l.box.x - 2 && px <= l.box.x + l.box.w + 2 && py >= l.box.y && py <= l.box.y + l.box.h);
+    if (hit) showCellTip(hit.it, px, py);
+    else if (lab) showTextTip(lab.full, px, py);
+    else tipBox.hidden = true;
   };
   canvas.onwheel = e => {
     e.preventDefault();
-    zoom = Math.max(0.4, Math.min(3.5, zoom * Math.exp(-e.deltaY * 0.0015)));
+    const dy = e.deltaY * (e.deltaMode === 1 ? 16 : 1);
+    setCam(zoomAt(camOf(), rel(e), base, Math.exp(-dy * (e.ctrlKey ? 0.01 : 0.0015))));
     tipBox.hidden = true; draw();
   };
-  canvas.onpointerup = canvas.onpointercancel = () => { drag = null; canvas.classList.remove("drag"); };
+  canvas.onpointerup = canvas.onpointercancel = e => {
+    ptrs.delete(e.pointerId); pinch = null; drag = null;
+    if (ptrs.size === 1) { const [id, p] = [...ptrs][0], r = canvas.getBoundingClientRect(); startDrag({ clientX: p[0] + r.left, clientY: p[1] + r.top, button: 0, shiftKey: false }); }
+    if (!ptrs.size) canvas.classList.remove("drag");
+  };
   canvas.onmouseleave = () => { if (!drag) { hoverIdx = -1; tipBox.hidden = true; draw(); } };
   canvas.onkeydown = e => {
     if (!lastData || !lastData.cells.length) return;
-    if (e.key === "=" || e.key === "+") { e.preventDefault(); zoom = Math.min(3.5, zoom * 1.15); draw(); return; }
-    if (e.key === "-") { e.preventDefault(); zoom = Math.max(0.4, zoom / 1.15); draw(); return; }
+    if (e.key === "=" || e.key === "+") { e.preventDefault(); zoomBy(1.15); return; }
+    if (e.key === "-") { e.preventDefault(); zoomBy(1 / 1.15); return; }
+    if (e.key === "0") { e.preventDefault(); resetView(); return; }
+    if (e.altKey && e.key.startsWith("Arrow")) {
+      e.preventDefault();
+      panX += e.key === "ArrowLeft" ? 40 : e.key === "ArrowRight" ? -40 : 0; panY += e.key === "ArrowUp" ? 40 : e.key === "ArrowDown" ? -40 : 0;
+      draw(); return;
+    }
     if (e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown")) {
       e.preventDefault();
-      if (e.key === "ArrowLeft") yaw -= 0.15; else if (e.key === "ArrowRight") yaw += 0.15;
+      if (e.key === "ArrowLeft") yaw += 0.15; else if (e.key === "ArrowRight") yaw -= 0.15;
       else if (e.key === "ArrowUp") pitch = Math.min(1.56, pitch + 0.08); else pitch = Math.max(0.15, pitch - 0.08);
       draw(); return;
     }
@@ -1145,22 +1307,25 @@ function showExplore3d(q) {
     draw();
   };
 
+  const scheme = matchMedia("(prefers-color-scheme: dark)"); scheme.addEventListener("change", () => { if (myGen === gen) draw(); });
   xSel.onchange = () => { xDim = xSel.value; load3d(); };
   ySel.onchange = () => { yDim = ySel.value; load3d(); };
   limSel.onchange = () => { limit = limSel.value; load3d(); };
   swapBtn.onclick = () => { [xDim, yDim] = [yDim, xDim]; xSel.value = xDim; ySel.value = yDim; load3d(); };
+  const zoomBy = f => { const r = canvas.getBoundingClientRect(); setCam(zoomAt(camOf(), [r.width / 2, r.height / 2], base, f)); draw(); };
+  const resetView = () => { yaw = 0.72; pitch = 0.56; zoom = 1; panX = 0; panY = 0; draw(); };
   modeBtn.onclick = () => {
     dragMode = dragMode === "rotate" ? "pan" : "rotate";
-    modeBtn.textContent = dragMode === "pan" ? "Pan: On" : "Pan: Off";
+    modeBtn.textContent = dragMode === "pan" ? "Drag: Pan" : "Drag: Rotate";
     modeBtn.setAttribute("aria-pressed", String(dragMode === "pan"));
   };
-  zoomIn.onclick = () => { zoom = Math.min(3.5, zoom * 1.2); draw(); };
-  zoomOut.onclick = () => { zoom = Math.max(0.4, zoom / 1.2); draw(); };
-  topBtn.onclick = () => { yaw = 0; pitch = 1.56; panX = 0; panY = 0; draw(); };
-  resetCam.onclick = () => { yaw = 0.72; pitch = 0.56; zoom = 1; panX = 0; panY = 0; draw(); };
+  zoomIn.onclick = () => zoomBy(1.25);
+  zoomOut.onclick = () => zoomBy(0.8);
+  resetCam.onclick = resetView;
+  canvas.ondblclick = resetView;
   tblBtn.onclick = () => {
     asTable = !asTable; tblBtn.setAttribute("aria-pressed", String(asTable));
-    canvas.hidden = asTable; tblWrap.hidden = !asTable; tipBox.hidden = true;
+    canvas.hidden = asTable; views.hidden = asTable; tblWrap.hidden = !asTable; tipBox.hidden = true;
     if (asTable) renderTableView(); else draw();
   };
 

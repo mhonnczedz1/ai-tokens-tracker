@@ -259,9 +259,44 @@ for (const m of [0.3, 1, 7, 100, 1234567, 0.0004]) {
   eq("ticks " + m, [t.every(v => v === +v.toPrecision(12)), new Set(l).size === l.length, t[t.length - 1] >= m, t.length >= 2 && t.length <= 8], [true, true, true, true]);
 }
 eq("duration ticks", tickLabels(niceTicks(11527, true), true), ["0s", "1h", "2h", "3h", "4h"].slice(0, niceTicks(11527, true).length));
+const zc = { zoom: 1, panX: 10, panY: -5 }, zp = [300, 200], z0 = [250, 180], z2 = zoomAt(zc, zp, z0, 2);
+// A scene point sits at c0 + pan + r*zoom; the point under the cursor must not move.
+const under = (c, r) => [z0[0] + c.panX + r[0] * c.zoom, z0[1] + c.panY + r[1] * c.zoom], rr = [(zp[0] - z0[0] - zc.panX) / zc.zoom, (zp[1] - z0[1] - zc.panY) / zc.zoom];
+eq("zoomAt keeps the point under the cursor fixed", under(z2, rr).map(Math.round), under(zc, rr).map(Math.round));
+eq("zoomAt clamps at both ends", [zoomAt({ zoom: 11, panX: 0, panY: 0 }, zp, z0, 5).zoom, zoomAt({ zoom: 0.3, panX: 0, panY: 0 }, zp, z0, 0.01).zoom], [CAM_MAX, CAM_MIN]);
+eq("zoomAt at the limit does not drift", [zoomAt({ zoom: CAM_MAX, panX: 7, panY: 9 }, zp, z0, 3).panX, zoomAt({ zoom: CAM_MAX, panX: 7, panY: 9 }, zp, z0, 3).panY], [7, 9]);
+eq("topCell is the first largest time", [topCell([[0, 0, 1, 1, 5], [1, 0, 1, 1, 9], [2, 0, 1, 1, 9]]), topCell([[0, 0, 1, 1, 0]]), topCell([[0, 0, 1, 1]]), topCell([])], [1, -1, -1, -1]);
+eq("heatT: 0 for none, 1 at the max, square root between, never above 1", [heatT(0, 100), heatT(100, 100), heatT(25, 100), heatT(500, 100), heatT(5, 0), heatT(NaN, 100)], [0, 1, 0.5, 1, 0, 0]);
+for (const dark of [false, true]) {
+  const ts = [0, 0.1, 0.25, 0.5, 0.75, 1].map(t => heatRgb(t, dark)), lum = c => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  eq("heat scale is whole numbers 0 to 255 (dark=" + dark + ")", ts.every(c => c.length === 3 && c.every(v => Number.isInteger(v) && v >= 0 && v <= 255)), true);
+  eq("heat scale ends differ and stay in range outside 0 to 1 (dark=" + dark + ")", [lum(ts[0]) !== lum(ts[5]), heatRgb(-1, dark), heatRgb(9, dark), heatRgb(NaN, dark)], [true, ts[0], ts[5], ts[0]]);
+  // Light mode runs light to dark and dark mode dark to light, so the top cell always stands out from the surface.
+  eq("heat scale is monotonic in brightness (dark=" + dark + ")", ts.every((c, i) => i === 0 || (dark ? lum(c) > lum(ts[i - 1]) : lum(c) < lum(ts[i - 1]))), true);
+}
+const mw = t => t.length * 6;
+eq("fitLabel keeps a name that fits, cuts one that does not, and keeps at least a character", [fitLabel("Planning", 100, mw), fitLabel("Discovery & Context", 100, mw), fitLabel("Discovery & Context", 1, mw), fitLabel("x", 1, mw)], ["Planning", "Discovery & C...", "D...", "x"]);
+eq("a cut is never longer than the name, and fitLabel never exceeds the room except at its one-character floor", [fitLabel("ab", 1, mw), fitLabel("abc", 1, mw)], ["ab", "abc"]);
+eq("fitLabel never returns more than the room allows, except for the one-character floor", [3, 20, 40, 60, 90].every(px => { const t = fitLabel("anthropic.claude-sonnet-5-5", px, mw); return mw(t) <= px || t === "a..."; }), true);
+eq("fitLabel gives the longest cut that fits", [fitLabel("abcdefghij", 60, mw), mw(fitLabel("abcdefghij", 60, mw)) <= 60, mw("abcd...") <= 60], ["abcdefghij", true, true]);
+const nb = { x: 100, y: 0, w: 50, h: 12 }, blk = (x, y = 0) => ({ x, y, w: 40, h: 12 });
+eq("nudgeLabel keeps a free spot, and pushes outward (never up or down) when touched", [
+  nudgeLabel([], nb, 1).x, nudgeLabel([blk(60)], nb, 1).x, nudgeLabel([blk(140)], nb, -1).x, nudgeLabel([blk(60)], nb, 1).y], [100, 108, 84, 0]);
+eq("nudgeLabel gives up when nothing within reach is free, and never moves a label with no direction", [
+  nudgeLabel([blk(60), blk(100), blk(140)], nb, 1), nudgeLabel([blk(120)], nb, 0)], [null, null]);
+eq("nudgeLabel treats a box on the next line as free, and a box one pixel too close as touching", [nudgeLabel([blk(100, 13)], nb, 1).x, nudgeLabel([blk(100, 12)], nb, 1)], [100, null]);
+eq("edgeOn: an axis running toward or away from the camera, and not a normal one", [edgeOn([0, 0], [0, 10], 67), edgeOn([0, 0], [50, 20], 67), edgeOn([0, 0], [8, 9], 20)], [true, false, false]);
+eq("every named view is found at its own angle, and only there", E3D_VIEWS.map(v => viewAt(v[2], v[3])), E3D_VIEWS.map(v => v[0]));
+eq("a view is found after a full turn either way, and not when off by a bit", [viewAt(Math.PI / 2 + 4 * Math.PI, 0.15), viewAt(-Math.PI, 0.15), viewAt(0.2, 0.15), viewAt(0, 0.4)], ["right", "back", "", ""]);
+eq("views are distinct and the side views stay inside the pitch limits", [new Set(E3D_VIEWS.map(v => v[0])).size, E3D_VIEWS.every(v => v[3] >= 0.15 && v[3] <= 1.56)], [6, true]);
+eq("inkFor reads on light and dark fills", [inkFor([255, 255, 255]), inkFor([8, 29, 88])], ["#111", "#fff"]);
 eq("no NaN anywhere", [fmtNum(NaN), fmtNum(Infinity), fmtDur(NaN), fmtChg(NaN, 1), fmtPct(NaN), exactNum(NaN)], ["n/a", "n/a", "n/a", "n/a", "n/a", "n/a"]);
 """
     if node:
+        # The page script must parse: a stray line comment once swallowed the rest of a line and no other check noticed.
+        page_js = html[html.index("<script>\n") + 9:html.rindex("</script>")]
+        out = subprocess.run([node, "-e", "new (require('vm').Script)(require('fs').readFileSync(0, 'utf8'))"], input=page_js, capture_output=True, text=True)
+        check("the page script parses (node)", out.returncode == 0, out.stderr[:400])
         for tz in ("UTC", "America/New_York", "Pacific/Auckland"):
             out = subprocess.run([node, "-"], input=block + "\n" + state + "\n" + JS_TESTS + "\nconsole.log(JSON.stringify(bad));", capture_output=True, text=True, env=dict(os.environ, TZ=tz))
             check("state and series logic passes under node (TZ=%s)" % tz, out.returncode == 0 and json.loads(out.stdout.strip() or "null") == [], out.stdout + out.stderr)
@@ -347,9 +382,11 @@ eq("no NaN anywhere", [fmtNum(NaN), fmtNum(Infinity), fmtDur(NaN), fmtChg(NaN, 1
           and isinstance(_ve(lambda: serve.run_explore3d(db, cfg, {"x": ["model"], "y": ["model"], "limit": ["99"]})), ValueError))
     check("explore3d: index.html has explore-3d route and canvas", '"explore-3d"' in html and '"canvas"' in html)
 
+    check("EX: the cell tooltip ignores the pointer (it used to cover it and flicker) and the page redraws on a theme change",
+          'tipBox.style.pointerEvents = "none"' in html and 'scheme.addEventListener("change"' in html)
     check("EX: the Explore 3D request takes start and end from the period, never from S.start (undefined for presets)",
           'start: valueOf("start"), end: valueOf("end")' in html and 'since: "all", start: S.start' not in html)
-    check("EX-4: axis labels extend away from the front corner, left of the floor centre leftwards", "const midX = proj(" in html and 'ctx.textAlign = left ? "right" : "left"' in html)
+    check("EX-4: axis labels extend away from the front corner, left of the floor centre leftwards", "const midX = proj(" in html and "const left = p[0] < midX" in html and "fitLabel(lbl" in html)
     check("EX: every role=img element gets an aria-label from the start", 'canvas.setAttribute("aria-label", "3D token chart, loading")' in html)
 
     # UI-5.1 SQL page and /api/schema
